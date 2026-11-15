@@ -70,6 +70,15 @@ namespace PROCEDURAL_GAME.EditorTools
         private const float TrunkMeshStartCell = 0.03f;      // célula inicial da simplificação = esta fração da altura mantida
         private const int TrunkMeshMaxTriangles = 120;       // a célula cresce até a malha ter no máximo isto
 
+        // Vegetação DESCARTADA pelo usuário (2026-11-15): não é gerada (os prefabs gerados foram apagados) e nunca entra no mapa.
+        // Também usada pelo ScatterBuilder para tirar esses nomes de qualquer perfil.
+        public static readonly HashSet<string> DiscardedNames = new HashSet<string>(StringComparer.Ordinal)
+        {
+            "W2_WeedGroup2", "W2_WeedGroup", "W2_weed8", "W2_weed7", "W2_weed6", "W2_weed5", "W2_weed4", "W2_weed3", "W2_weed2",
+            "W2_weed1", "W2_grassBunch2", "W2_grassBunch1", "W2_grassBunch", "W2_grass5", "W2_grass4", "W2_grass3", "W2_grass2",
+            "W2_grass1", "Sm1_grass3", "S1_weed8", "A2_weed3", "A2_grass1", "Sm2_weed8"
+        };
+
         // Nomes usados no modo de teste (poucas árvores para conferir o resultado antes de converter tudo).
         private static readonly HashSet<string> TestNames = new HashSet<string>
         {
@@ -267,7 +276,9 @@ namespace PROCEDURAL_GAME.EditorTools
             foreach (string guid in AssetDatabase.FindAssets("t:Prefab", folders))
             {
                 string path = AssetDatabase.GUIDToAssetPath(guid);
-                if (nameFilter(Path.GetFileNameWithoutExtension(path))) result.Add(path);
+                string name = Path.GetFileNameWithoutExtension(path);
+                if (DiscardedNames.Contains(SanitizeName(name))) continue;
+                if (nameFilter(name)) result.Add(path);
             }
 
             return result;

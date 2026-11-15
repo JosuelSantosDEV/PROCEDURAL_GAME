@@ -104,6 +104,12 @@ namespace PROCEDURAL_GAME.World
 
             float originX = coord.x * chunkSize;
             float originZ = coord.y * chunkSize;
+
+            // Plantas do fundo do lago: sem lagos no bioma, ou chunk longe de qualquer lago, não sorteia nada (custo zero nos
+            // chunks comuns). A distância da margem cresce até ~1,6x mais rápido que a distância real (contorno irregular), daí a folga de 2 chunks.
+            bool lakeBed = profile.lakeBand == LakeBand.LakeBed;
+            if (lakeBed && (lakes == null || lakes.ShoreDistance(originX + chunkSize * 0.5f, originZ + chunkSize * 0.5f) > chunkSize * 2f)) return;
+
             float spacingSqr = profile.spacingByDensity ? 0f : profile.minSpacing * profile.minSpacing;
             float maxTerrainHeight = Mathf.Max(0.001f, terrain.MaxHeight);
             float minScale = Mathf.Min(profile.minScale, profile.maxScale);
@@ -115,7 +121,11 @@ namespace PROCEDURAL_GAME.World
             {
                 if (x * x + z * z < spawnClearSqr) return;
 
+                // Fundo do lago: confere antes de tudo (é o filtro que mais descarta).
+                if (lakeBed && lakes.ShoreDistance(x, z) >= 0f) return;
+
                 float height = terrain.GetHeight(x, z);
+                if (lakeBed && !lakes.IsLakeBedDepth(x, z, height, profile.lakeBedDepth.x, profile.lakeBedDepth.y)) return;
                 float normalizedHeight = height / maxTerrainHeight;
                 if (normalizedHeight < profile.minHeight || normalizedHeight > profile.maxHeight) return;
 

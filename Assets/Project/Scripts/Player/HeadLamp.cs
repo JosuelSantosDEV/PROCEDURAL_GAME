@@ -35,16 +35,23 @@ namespace PROCEDURAL_GAME.Player
         [SerializeField] private GameObject gearPrefab;
 
         [Header("Encaixe na cabeça (m na escala 1 do modelo; x = direita, y = cima, z = frente)")]
-        [Tooltip("Primeiro teste (capacete_3): o capacete ficava alto e caído para trás, com a testa de fora. Por isso desce um pouco e vem para a frente.")]
-        [SerializeField] private Vector3 gearOffset = new Vector3(0f, -0.02f, 0.015f);
+        [Tooltip("Valores calibrados pelo usuário no aparelho (ferramenta DEV).")]
+        [SerializeField] private Vector3 gearOffset = new Vector3(0f, 0.06f, -0.04f);
 
-        [SerializeField, Range(0.5f, 1.5f)] private float gearScale = 0.9f;
+        [SerializeField, Range(0.5f, 1.5f)] private float gearScale = 0.94f;
 
         [Tooltip("Inclinação do capacete (graus; positivo = frente para baixo), em volta do topo da cabeça.")]
-        [SerializeField, Range(-45f, 45f)] private float gearPitch = 12f;
+        [SerializeField, Range(-45f, 45f)] private float gearPitch = 10f;
 
         [Tooltip("Inclinação da lanterna sobre o capacete (graus; positivo = lente para baixo), em volta do centro dela. Soma com a do capacete.")]
-        [SerializeField, Range(-45f, 45f)] private float lampPitch;
+        [SerializeField, Range(-45f, 45f)] private float lampPitch = 10f;
+
+        [Header("Suporte entre a lanterna e o capacete (relativo ao medido pelo Setup Head Lamp)")]
+        [Tooltip("Deslocamento do suporte (m, na escala do capacete): y = cima, z = frente. Fica no grupo da lanterna (inclina com ela).")]
+        [SerializeField] private Vector2 mountOffset = new Vector2(0f, -0.02f);
+
+        [Tooltip("Escala do suporte (1 = o tamanho medido). Calibrada pelo usuário: 1,2 (e frente −0,02).")]
+        [SerializeField, Range(0.2f, 3f)] private float mountScale = 1.2f;
 
         [Tooltip("Gira o capacete (não a lanterna) 180°, caso a frente do modelo esteja para trás.")]
         [SerializeField] private bool helmetBackwards;
@@ -57,12 +64,13 @@ namespace PROCEDURAL_GAME.Player
 
         [SerializeField] private Color lightColor = new Color(1f, 0.94f, 0.82f);
 
-        [SerializeField, Min(0f)] private float intensity = 3f;
+        [Tooltip("Calibrados pelo usuário no aparelho (ferramenta DEV): intensidade 30, alcance 90 m, ângulo 150°.")]
+        [SerializeField, Min(0f)] private float intensity = 30f;
 
         [Tooltip("Alcance (m). A neblina esconde o resto.")]
-        [SerializeField, Min(1f)] private float range = 30f;
+        [SerializeField, Min(1f)] private float range = 90f;
 
-        [SerializeField, Range(10f, 120f)] private float spotAngle = 60f;
+        [SerializeField, Range(10f, 170f)] private float spotAngle = 150f;
 
         [Tooltip("Parte do cone com luz cheia (0 a 1 do ângulo): o resto vai apagando até a borda.")]
         [SerializeField, Range(0f, 1f)] private float innerFraction = 0.45f;
@@ -76,6 +84,17 @@ namespace PROCEDURAL_GAME.Player
         [Tooltip("Suavização (s) da direção da luz: a cabeça balança com as animações e a luz tremeria junto.")]
         [SerializeField, Min(0.001f)] private float aimSmoothing = 0.08f;
 
+        [Header("Debaixo d'água")]
+        [Tooltip("Mergulhado, a água absorve a luz: intensidade e alcance caem para estas frações e a cor puxa para o verde-azulado.")]
+        [SerializeField, Range(0f, 1f)] private float underwaterIntensity = 0.35f;
+
+        [SerializeField, Range(0.05f, 1f)] private float underwaterRange = 0.3f;
+
+        [SerializeField] private Color underwaterTint = new Color(0.7f, 1f, 0.9f);
+
+        [Tooltip("Tempo (s) da passagem da luz de fora para a de dentro d'água.")]
+        [SerializeField, Min(0.01f)] private float underwaterFade = 0.3f;
+
         private readonly List<Renderer> hair = new List<Renderer>();
         private PlayerMovement movement;
         private PlayerInputReader input;
@@ -86,6 +105,9 @@ namespace PROCEDURAL_GAME.Player
         private Transform helmet;
         private Transform lensPoint;
         private Transform lamp;
+        private Transform mount;
+        private Vector3 mountBasePosition;
+        private Vector3 mountBaseScale = Vector3.one;
         private Renderer flashlightRenderer;
         private readonly List<int> glowSlots = new List<int>();
         private MaterialPropertyBlock block;
@@ -97,6 +119,7 @@ namespace PROCEDURAL_GAME.Player
         private Quaternion aim;
         private bool aimReady;
         private bool isOn;
+        private float submerged;
 
         /// <summary>Lanterna ligada.</summary>
         public bool IsOn => isOn;
@@ -109,11 +132,13 @@ namespace PROCEDURAL_GAME.Player
         public float GearScale { get => gearScale; set { gearScale = Mathf.Clamp(value, 0.5f, 1.5f); ApplyFit(); } }
         public float GearPitch { get => gearPitch; set { gearPitch = Mathf.Clamp(value, -45f, 45f); ApplyFit(); } }
         public float LampPitch { get => lampPitch; set { lampPitch = Mathf.Clamp(value, -45f, 45f); ApplyFit(); } }
+        public Vector2 MountOffset { get => mountOffset; set { mountOffset = value; ApplyFit(); } }
+        public float MountScale { get => mountScale; set { mountScale = Mathf.Clamp(value, 0.2f, 3f); ApplyFit(); } }
         public bool HelmetBackwards { get => helmetBackwards; set { helmetBackwards = value; ApplyFit(); } }
         public bool HideHair { get => hideHair; set { hideHair = value; ApplyFit(); } }
         public float Intensity { get => intensity; set { intensity = Mathf.Max(0f, value); ApplyLight(); } }
         public float Range { get => range; set { range = Mathf.Max(1f, value); ApplyLight(); } }
-        public float SpotAngle { get => spotAngle; set { spotAngle = Mathf.Clamp(value, 10f, 120f); ApplyLight(); } }
+        public float SpotAngle { get => spotAngle; set { spotAngle = Mathf.Clamp(value, 10f, 170f); ApplyLight(); } }
 
         private void Awake()
         {
@@ -170,7 +195,21 @@ namespace PROCEDURAL_GAME.Player
             follower.localPosition = head.localPosition + head.localRotation * followOffset;
             follower.localRotation = head.localRotation * followRotation;
 
-            if (isOn) UpdateLightPose();
+            if (isOn)
+            {
+                UpdateUnderwater();
+                UpdateLightPose();
+            }
+        }
+
+        // Mergulhado: a luz perde força e alcance e fica verde-azulada (a água absorve). Suave, nos dois sentidos.
+        private void UpdateUnderwater()
+        {
+            float target = movement.IsSubmerged ? 1f : 0f;
+            if (Mathf.Approximately(submerged, target) || Time.deltaTime <= 0f) return;
+
+            submerged = Mathf.MoveTowards(submerged, target, Time.deltaTime / underwaterFade);
+            ApplyLight();
         }
 
         /// <summary>Liga ou desliga a lanterna (luz, brilho da lente e o botão da tela).</summary>
@@ -218,6 +257,12 @@ namespace PROCEDURAL_GAME.Player
             gearRoot = gear.transform;
             helmet = gearRoot.Find("Helmet");
             lamp = gearRoot.Find("Lamp");
+            mount = gearRoot.Find("Lamp/Mount");
+            if (mount != null)
+            {
+                mountBasePosition = mount.localPosition;
+                mountBaseScale = mount.localScale;
+            }
             lensPoint = gearRoot.Find("Lamp/LensPoint");
             if (lensPoint == null) lensPoint = gearRoot.Find("LensPoint");
 
@@ -287,6 +332,13 @@ namespace PROCEDURAL_GAME.Player
             // Lanterna: inclina em volta do próprio centro (origem do grupo Lamp).
             if (lamp != null) lamp.localRotation = Quaternion.Euler(lampPitch, 0f, 0f);
 
+            // Suporte: posição e tamanho medidos pelo menu + o ajuste fino.
+            if (mount != null)
+            {
+                mount.localPosition = mountBasePosition + new Vector3(0f, mountOffset.x, mountOffset.y);
+                mount.localScale = mountBaseScale * mountScale;
+            }
+
             // Capacete virado: gira em volta do próprio centro (a lanterna não gira junto).
             if (helmet != null)
             {
@@ -319,9 +371,9 @@ namespace PROCEDURAL_GAME.Player
         {
             if (lampLight == null) return;
 
-            lampLight.color = lightColor;
-            lampLight.intensity = intensity;
-            lampLight.range = range;
+            lampLight.color = Color.Lerp(lightColor, lightColor * underwaterTint, submerged);
+            lampLight.intensity = intensity * Mathf.Lerp(1f, underwaterIntensity, submerged);
+            lampLight.range = range * Mathf.Lerp(1f, underwaterRange, submerged);
             lampLight.spotAngle = spotAngle;
             lampLight.innerSpotAngle = spotAngle * innerFraction;
             lampLight.cookie = cookie;

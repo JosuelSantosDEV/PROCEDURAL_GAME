@@ -205,6 +205,12 @@ namespace PROCEDURAL_GAME.DevTools
                 v => lamp.GearPitch = v, () => lamp.GearPitch, false);
             DEV_CreateStepper("Incl. lanterna", lamp.LampPitch, "0", new[] { -5f, -1f }, new[] { 1f, 5f },
                 v => lamp.LampPitch = v, () => lamp.LampPitch, false);
+            DEV_CreateStepper("Suporte altura", lamp.MountOffset.x, "0.000", new[] { -0.01f, -0.002f }, new[] { 0.002f, 0.01f },
+                v => lamp.MountOffset = new Vector2(v, lamp.MountOffset.y), () => lamp.MountOffset.x, false);
+            DEV_CreateStepper("Suporte frente", lamp.MountOffset.y, "0.000", new[] { -0.01f, -0.002f }, new[] { 0.002f, 0.01f },
+                v => lamp.MountOffset = new Vector2(lamp.MountOffset.x, v), () => lamp.MountOffset.y, false);
+            DEV_CreateStepper("Suporte escala", lamp.MountScale, "0.00", new[] { -0.1f, -0.02f }, new[] { 0.02f, 0.1f },
+                v => lamp.MountScale = v, () => lamp.MountScale, false);
             DEV_CreateStepper("Luz (int.)", lamp.Intensity, "0.0", new[] { -1f, -0.2f }, new[] { 0.2f, 1f },
                 v => lamp.Intensity = v, () => lamp.Intensity, false);
             DEV_CreateStepper("Alcance (m)", lamp.Range, "0", new[] { -10f, -2f }, new[] { 2f, 10f },
@@ -446,9 +452,10 @@ namespace PROCEDURAL_GAME.DevTools
             if (lamp != null)
             {
                 text.Append(string.Format(CultureInfo.InvariantCulture,
-                    "Capacete: altura {0:0.00} m, frente {1:0.00} m, escala {2:0.00}, inclinacao {8:0}, lanterna {9:0}, girado {3}, sem cabelo {4}; luz {5:0.0}, alcance {6:0} m, angulo {7:0}\n",
+                    "Capacete: altura {0:0.00} m, frente {1:0.00} m, escala {2:0.00}, inclinacao {8:0}, lanterna {9:0}, girado {3}, sem cabelo {4}; luz {5:0.0}, alcance {6:0} m, angulo {7:0}; " +
+                    "suporte altura {10:0.000} m, frente {11:0.000} m, escala {12:0.00}\n",
                     lamp.GearOffset.y, lamp.GearOffset.z, lamp.GearScale, lamp.HelmetBackwards, lamp.HideHair, lamp.Intensity, lamp.Range, lamp.SpotAngle,
-                    lamp.GearPitch, lamp.LampPitch));
+                    lamp.GearPitch, lamp.LampPitch, lamp.MountOffset.x, lamp.MountOffset.y, lamp.MountScale));
             }
 
             foreach (ScatterProfile profile in DEV_TunableProfiles()) text.Append(DEV_TuningStore.Instance.DEV_BuildReport(profile));

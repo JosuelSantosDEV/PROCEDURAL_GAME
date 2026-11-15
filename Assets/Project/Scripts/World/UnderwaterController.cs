@@ -21,6 +21,9 @@ namespace PROCEDURAL_GAME.World
         private ViewDistanceController viewDistance;
         private Camera cam;
         private float factor;
+        private Color surfaceFog;
+        private Color surfaceAmbient;
+        private Color surfaceBackground;
 
         /// <summary>0 = fora d'água, 1 = totalmente debaixo d'água.</summary>
         public float Factor => factor;
@@ -56,14 +59,40 @@ namespace PROCEDURAL_GAME.World
             LakeSettings settings = lakes.Settings;
             if (viewDistance != null) viewDistance.SetUnderwater(factor, ViewDistance.FogDensityFor(settings.underwaterVisibility));
 
-            // Fora d'água e sem ter acabado de sair: nada a fazer (o AtmosphereController cuida das cores).
+            // Fora d'água e sem ter acabado de sair: nada a fazer (o AtmosphereController / a noite cuidam das cores).
             if (factor <= 0f && previous <= 0f) return;
 
-            Color fog = Color.Lerp(biome.fogColor, settings.underwaterColor, factor);
+            // Começando a entrar: guarda as cores da superfície DESTE momento (dia, noite...). Antes usava as do bioma (as do dia) e, ao
+            // sair de um mergulho à noite, o cenário voltava com as cores do dia (neblina clara).
+            if (previous <= 0f) CaptureSurface();
+
+            // Debaixo d'água escurece junto com a superfície: de noite, o fundo do lago também é escuro (a lanterna ilumina).
+            float brightness = Mathf.Clamp01(Luminance(surfaceAmbient) / Mathf.Max(0.001f, Luminance(biome.ambientColor)));
+            Color underwater = settings.underwaterColor * brightness;
+            underwater.a = 1f;
+
+            Color fog = Color.Lerp(surfaceFog, underwater, factor);
             RenderSettings.fogColor = fog;
-            RenderSettings.ambientLight = Color.Lerp(biome.ambientColor, settings.underwaterColor * 0.7f, factor);
-            cam.backgroundColor = fog;
+            RenderSettings.ambientLight = Color.Lerp(surfaceAmbient, underwater * 0.7f, factor);
+            cam.backgroundColor = Color.Lerp(surfaceBackground, underwater, factor);
+
+            // Saiu de vez: as cores da superfície voltam exatamente como estavam.
+            if (factor <= 0f)
+            {
+                RenderSettings.fogColor = surfaceFog;
+                RenderSettings.ambientLight = surfaceAmbient;
+                cam.backgroundColor = surfaceBackground;
+            }
         }
+
+        private void CaptureSurface()
+        {
+            surfaceFog = RenderSettings.fogColor;
+            surfaceAmbient = RenderSettings.ambientLight;
+            surfaceBackground = cam.backgroundColor;
+        }
+
+        private static float Luminance(Color color) => color.r * 0.2126f + color.g * 0.7152f + color.b * 0.0722f;
 
         private void OnDisable()
         {

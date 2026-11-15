@@ -1,0 +1,52 @@
+%YAML 1.1
+%TAG !u! tag:unity3d.com,2011:
+--- !u!114 &11400000
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 0}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 5f2710e03e9c872408b42f6176877f10, type: 3}
+  m_Name: PlantasDoLago
+  m_EditorClassIdentifier: 
+  pickupKind: 0
+  essential: 0
+  prefabs:
+  - {fileID: 669263948969754580, guid: de53982895eb4d94cba89647ba00f1da, type: 3}
+  - {fileID: 5654769142024341819, guid: 05f843a599ce6634e9bf36f5fa9d0b6e, type: 3}
+  - {fileID: 3105269371096845712, guid: 59a424d4311f3aa4aa74c1d4966ce851, type: 3}
+  - {fileID: 1304311896435744333, guid: 11ad9887dc40afe4a8ab8e1abd001739, type: 3}
+  groups: []
+  salt: 53
+  categoryId: shrubs
+  category: Arbustos
+  attemptsPerChunk: 16
+  minSpacing: 1.2
+  spacingByDensity: 0
+  spacingJitter: 0.15
+  zoneSource: {fileID: 0}
+  zones: []
+  zoneSize: 160
+  mixByPreference: 0
+  lowForestShares: {x: 0.5, y: 0.3, z: 0.2}
+  highForestShares: {x: 0.35, y: 0.35, z: 0.3}
+  forestMixSize: 180
+  forestMixContrast: 3
+  forestMixBias: 0
+  clustering: 0.45
+  clusterSize: 14
+  maxSlope: 45
+  minHeight: 0
+  maxHeight: 1
+  lakeBand: 4
+  lakeBedDepth: {x: 2, y: 100}
+  minScale: 0.7
+  maxScale: 1.1
+  alignToSurface: 0.5
+  sinkDepth: 0.05
+  castShadowsFromLevel: 0
+  collision: 0
+  trunkRadius: 0.35

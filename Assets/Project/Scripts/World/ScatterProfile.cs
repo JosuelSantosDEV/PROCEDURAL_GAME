@@ -17,7 +17,8 @@ namespace PROCEDURAL_GAME.World
         [Tooltip("Só não nasce dentro da água (pedras, por exemplo).")] Ignore,
         [Tooltip("Árvores normais: não nascem perto do lago (areia nua e faixa das palmeiras); voltam aos poucos mais longe.")] NormalTrees,
         [Tooltip("Arbustos: não nascem na areia nua; nascem na faixa das palmeiras e na floresta.")] Shrubs,
-        [Tooltip("Palmeiras: só nascem na faixa das palmeiras (depois da areia nua).")] Palms
+        [Tooltip("Palmeiras: só nascem na faixa das palmeiras (depois da areia nua).")] Palms,
+        [Tooltip("Plantas aquáticas: só nascem no FUNDO dos lagos, onde a profundidade da água está entre os limites de 'Lake Bed Depth'.")] LakeBed
     }
 
     /// <summary>O que o objeto é para o jogador. Coletáveis entram na lista de <see cref="PickupRegistry"/> e não voltam ao recriar o chunk.</summary>
@@ -178,6 +179,9 @@ namespace PROCEDURAL_GAME.World
 
         [Tooltip("Papel nas faixas em volta dos lagos (só em biomas com lagos): árvores normais, arbustos ou palmeiras.")]
         public LakeBand lakeBand = LakeBand.Ignore;
+
+        [Tooltip("Só com 'Lake Band' = LakeBed: profundidade da água (metros, do fundo à superfície) onde o objeto pode nascer. x = mínima, y = máxima.")]
+        public Vector2 lakeBedDepth = new Vector2(2f, 100f);
 
         [Header("Forma")]
         [Min(0.01f)] public float minScale = 0.8f;

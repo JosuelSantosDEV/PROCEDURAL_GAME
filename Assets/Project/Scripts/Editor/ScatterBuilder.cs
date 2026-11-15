@@ -542,7 +542,35 @@ namespace PROCEDURAL_GAME.EditorTools
             SetLakeBand(AssetDatabase.LoadAssetAtPath<ScatterProfile>(ShrubsAssetPath), LakeBand.Shrubs);
 
             AppendToList(biome, palms);
+
+            // Plantas do fundo do lago (escolha do usuário, ver LakeBedPlantNames), só onde a água tem 2 m ou mais.
+            ScatterProfile lakePlants = GetOrCreate("PlantasDoLago", profile =>
+            {
+                profile.prefabs = FindPrefabs(name => Array.IndexOf(LakeBedPlantNames, name) >= 0, GroundCoverFolder);
+                profile.salt = 53;
+                profile.attemptsPerChunk = 16f;     // só os chunks com lago sorteiam; ~50 plantas num lago médio
+                profile.minSpacing = 1.2f;
+                profile.clustering = 0.45f;         // em touceiras, com trechos de fundo limpo
+                profile.clusterSize = 14f;
+                profile.maxSlope = 45f;
+                profile.minScale = 0.7f;
+                profile.maxScale = 1.1f;
+                profile.alignToSurface = 0.5f;      // o fundo é uma tigela: as plantas acompanham um pouco a inclinação
+                profile.sinkDepth = 0.05f;
+                profile.collision = ScatterCollision.None;
+                profile.lakeBand = LakeBand.LakeBed;
+                profile.lakeBedDepth = new Vector2(LakeBedMinDepth, 100f);
+            });
+
+            // Mesmo controle de densidade dos arbustos no menu Desempenho; nunca projetam sombra (debaixo d'água, pequenas).
+            EnsureCategory(lakePlants, "shrubs", "Arbustos");
+            EnsureShadowLevel(lakePlants, PerformanceSettings.ShadowOff);
+            AppendToList(biome, lakePlants);
         }
+
+        // S2_weed7 saiu (trocado pelo Sm2_grass5 a pedido do usuário); W2_fern1 e W2_fern2 entraram.
+        private static readonly string[] LakeBedPlantNames = { "W1_grass2", "Sm2_grass5", "W2_fern2", "W2_fern1" };
+        private const float LakeBedMinDepth = 2f;
 
         private static GameObject[] FindPalmPrefabs()
         {
@@ -642,7 +670,8 @@ namespace PROCEDURAL_GAME.EditorTools
                 if (IsSnowAsset(path)) continue;
 
                 GameObject prefab = AssetDatabase.LoadAssetAtPath<GameObject>(path);
-                if (prefab != null && nameFilter(prefab.name)) result.Add(prefab);
+                if (prefab == null || TreeOptimizer.DiscardedNames.Contains(prefab.name)) continue;  // descartados pelo usuário
+                if (nameFilter(prefab.name)) result.Add(prefab);
             }
 
             // FindAssets não garante ordem; ordenar mantém o resultado estável entre máquinas.

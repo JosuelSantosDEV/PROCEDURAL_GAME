@@ -27,6 +27,8 @@ Shader "PROCEDURAL_GAME/Water"
         _SkyBrightness ("Brilho do reflexo do céu", Range(0, 2)) = 1.0
         _SelfLight ("Luz própria da água (de dia)", Range(0, 1)) = 0.5
         _LidBrightness ("Brilho do teto visto de baixo", Range(0.5, 6)) = 2.5
+        _LampClearAlpha ("Lanterna: opacidade onde a luz bate forte (deixa ver o fundo iluminado)", Range(0, 1)) = 0.2
+        _LampScatter ("Lanterna: quanto a própria água acende (espalhamento)", Range(0, 1)) = 0.25
     }
 
     SubShader
@@ -78,6 +80,8 @@ Shader "PROCEDURAL_GAME/Water"
                 half _SkyBrightness;
                 half _SelfLight;
                 half _LidBrightness;
+                half _LampClearAlpha;
+                half _LampScatter;
             CBUFFER_END
 
             struct Attributes
@@ -176,18 +180,26 @@ Shader "PROCEDURAL_GAME/Water"
                 // Cor da água em si (a luz própria evita o preto com o ambiente escuro).
                 half3 diffuse = baseColor * (ambient + mainLight.color * 0.35h + _SelfLight * lightLevel);
 
-                // Lanterna (luzes extras): ilumina a água e faz o brilho dela nas ondas.
+                // Lanterna (luzes extras): a luz ATRAVESSA a água. A superfície quase não acende (só um leve espalhamento), mas fica mais
+                // transparente onde a luz bate, deixando ver o fundo iluminado (o terreno embaixo recebe a mesma luz); o brilho nas ondas
+                // continua. Tudo comprimido (1 - e^-x): luz forte não vira um clarão chapado ("tocha" na água, primeira versão).
                 half3 extraGlint = half3(0.0h, 0.0h, 0.0h);
+                half lampSeeThrough = 0.0h;
             #if defined(_ADDITIONAL_LIGHTS)
+                half3 lampLight = half3(0.0h, 0.0h, 0.0h);
                 uint lightCount = GetAdditionalLightsCount();
                 for (uint lightIndex = 0u; lightIndex < lightCount; ++lightIndex)
                 {
                     Light light = GetAdditionalLight(lightIndex, input.positionWS, half4(1, 1, 1, 1));
                     half3 lightColor = light.color * light.distanceAttenuation;
-                    diffuse += baseColor * lightColor * saturate(dot(normal, light.direction));
+                    lampLight += lightColor * saturate(dot(normal, light.direction));
                     half3 lightHalf = normalize(light.direction + viewDir);
                     extraGlint += lightColor * pow(saturate(dot(normal, lightHalf)), _GlintSharpness) * _Glint;
                 }
+
+                diffuse += baseColor * (1.0h - exp(-lampLight * 0.3h)) * _LampScatter;
+                extraGlint = (1.0h - exp(-extraGlint * 0.5h)) * 0.6h;
+                lampSeeThrough = 1.0h - exp(-dot(lampLight, half3(0.3333h, 0.3333h, 0.3333h)) * 0.6h);
             #endif
 
                 // Fresnel de Schlick: de cima reflete pouco (_Reflectivity); em ângulo raso reflete o céu/neblina quase por inteiro.
@@ -197,6 +209,9 @@ Shader "PROCEDURAL_GAME/Water"
 
                 half3 color = lerp(diffuse, sky, fresnel) + mainLight.color * glint + extraGlint;
                 color = lerp(color, _FoamColor.rgb * (ambient * 2.0h + mainLight.color * 0.5h + 0.15h * lightLevel), foam);
+
+                // Onde a lanterna bate a água fica mais clara de se ver através (o fundo iluminado aparece).
+                alpha *= lerp(1.0h, _LampClearAlpha, lampSeeThrough);
 
                 // A espuma aparece mesmo onde a água é rasa e transparente.
                 alpha = max(alpha, foam * 0.9h);

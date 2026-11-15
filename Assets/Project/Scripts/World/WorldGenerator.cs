@@ -245,6 +245,9 @@ namespace PROCEDURAL_GAME.World
 
             // Neblina e plano de corte da câmera acompanham a distância de visão.
             if (GetComponent<ViewDistanceController>() == null) gameObject.AddComponent<ViewDistanceController>();
+
+            // À noite, laterais da tela escurecidas (foco no centro, onde fica a lanterna).
+            if (GetComponent<NightVignette>() == null) gameObject.AddComponent<NightVignette>();
         }
 
         // Passa ao shader as texturas de chão do bioma (uma por camada/zona) e, se houver, os mapas de normal. Sem textura:

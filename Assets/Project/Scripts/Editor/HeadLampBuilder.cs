@@ -19,6 +19,7 @@ namespace PROCEDURAL_GAME.EditorTools
     {
         private const string GearFolder = "Assets/Project/Characters/Player/Gear";
         private const string PrefabPath = GearFolder + "/HeadLamp.prefab";
+        private const string MountMeshPath = GearFolder + "/LampMountCube.asset";
 
         private const string HelmetMeshPath = "Assets/Scooter helmet/Mesh/scooter_helmet.fbx";
         private const string HelmetAlbedoPath = "Assets/Scooter helmet/Textures/Grey_no_name_bc.tga";
@@ -68,10 +69,16 @@ namespace PROCEDURAL_GAME.EditorTools
             so.FindProperty("gearPrefab").objectReferenceValue = prefab;
             so.FindProperty("cookie").objectReferenceValue = cookie;
 
-            // Encaixe inicial corrigido pelo primeiro teste (capacete alto e caído para trás). Só troca se ainda estiver no valor antigo (zero):
-            // um ajuste já feito no Inspector fica.
-            SerializedProperty offset = so.FindProperty("gearOffset");
-            if (offset.vector3Value == Vector3.zero) offset.vector3Value = new Vector3(0f, -0.02f, 0.015f);
+            // Valores calibrados pelo usuário no aparelho (ferramenta DEV > COPIAR VALORES).
+            so.FindProperty("gearOffset").vector3Value = new Vector3(0f, 0.06f, -0.04f);
+            so.FindProperty("gearScale").floatValue = 0.94f;
+            so.FindProperty("gearPitch").floatValue = 10f;
+            so.FindProperty("lampPitch").floatValue = 10f;
+            so.FindProperty("intensity").floatValue = 30f;
+            so.FindProperty("range").floatValue = 90f;
+            so.FindProperty("spotAngle").floatValue = 150f;
+            so.FindProperty("mountOffset").vector2Value = new Vector2(0f, -0.02f);
+            so.FindProperty("mountScale").floatValue = 1.2f;
             Animator animator = movement.GetComponentInChildren<Animator>();
             if (animator != null) so.FindProperty("animator").objectReferenceValue = animator;
             so.ApplyModifiedPropertiesWithoutUndo();
@@ -107,6 +114,8 @@ namespace PROCEDURAL_GAME.EditorTools
 
         private static GameObject EnsurePrefab()
         {
+            // Os vértices do capacete são lidos para encostar o suporte da lanterna na superfície dele.
+            EnsureReadable(HelmetMeshPath);
             Mesh helmetMesh = LoadMesh(HelmetMeshPath);
             Mesh flashlightMesh = LoadMesh(FlashlightMeshPath);
             if (helmetMesh == null || flashlightMesh == null)
@@ -120,6 +129,8 @@ namespace PROCEDURAL_GAME.EditorTools
             Material helmetMaterial = EnsureMaterial("Helmet", HelmetAlbedoPath, HelmetNormalPath, Color.white, 0.3f, false);
             Material bodyMaterial = EnsureMaterial("Flashlight", FlashlightAlbedoPath, FlashlightNormalPath, Color.white, 0.45f, false);
             Material glowMaterial = EnsureMaterial("FlashlightGlow", null, null, new Color(0.85f, 0.85f, 0.8f), 0.8f, true);
+            // Suporte: bloco escuro e fosco (borracha/fita), entre a lanterna e o capacete.
+            Material mountMaterial = EnsureMaterial("LampMount", null, null, new Color(0.07f, 0.07f, 0.07f), 0.15f, false);
 
             GameObject root = new GameObject("HeadLamp");
             try
@@ -150,18 +161,100 @@ namespace PROCEDURAL_GAME.EditorTools
                 flashlight.transform.localRotation = toForward;
                 flashlight.transform.localPosition = -(toForward * (flashlightBounds.center * FlashlightScale));
 
+                // Suporte: um bloco que liga a lanterna ao capacete (sem ele a lanterna parecia flutuar: o capacete é curvo e, na frente,
+                // onde ela fica, a superfície é mais baixa que o topo). Vai de 1 cm dentro do casco, medido na própria malha do capacete
+                // sob o bloco, até um pouco dentro da lanterna. Fica no grupo Lamp: inclina junto com ela.
+                float mountWidth = radius * 1.15f;
+                float mountLength = length * 0.35f;
+                float surface = HelmetSurfaceHeight(helmetMesh, center.x, center.z, mountWidth * 0.5f, mountLength * 0.5f, helmetBounds.max.y - 0.02f);
+                float bottom = surface - 0.01f;
+                float top = center.y - radius * 0.3f;
+                GameObject mount = CreatePart(lamp.transform, "Mount", EnsureMountMesh(), new[] { mountMaterial });
+                mount.transform.localPosition = new Vector3(0f, (top + bottom) * 0.5f - center.y, 0f);
+                mount.transform.localScale = new Vector3(mountWidth, Mathf.Max(0.005f, top - bottom), mountLength);
+
                 // Ponto da lente (origem da luz), olhando para a frente.
                 GameObject lensPoint = new GameObject("LensPoint");
                 lensPoint.transform.SetParent(lamp.transform, false);
                 lensPoint.transform.localPosition = Vector3.forward * (length * 0.5f + 0.01f);
 
                 GameObject prefab = PrefabUtility.SaveAsPrefabAsset(root, PrefabPath);
-                Debug.Log($"Capacete: {helmetBounds.size.x:0.00} x {helmetBounds.size.y:0.00} x {helmetBounds.size.z:0.00} m; lanterna {length:0.00} m em cima. Prefab: {PrefabPath}.");
+                Debug.Log($"Capacete: {helmetBounds.size.x:0.00} x {helmetBounds.size.y:0.00} x {helmetBounds.size.z:0.00} m; lanterna {length:0.00} m em cima, " +
+                          $"suporte de {(top - bottom) * 100f:0.0} cm de altura (superfície do capacete sob ele a {(helmetBounds.max.y - surface) * 100f:0.0} cm abaixo do topo). Prefab: {PrefabPath}.");
                 return prefab;
             }
             finally
             {
                 Object.DestroyImmediate(root);
+            }
+        }
+
+        // Altura da superfície do capacete sob um retângulo (centro x/z, meias medidas): o vértice mais alto dentro dele. Sem vértices
+        // legíveis ou sem nenhum vértice ali, vale o valor de reserva.
+        private static float HelmetSurfaceHeight(Mesh mesh, float centerX, float centerZ, float halfWidth, float halfLength, float fallback)
+        {
+            if (!mesh.isReadable) return fallback;
+
+            float highest = float.MinValue;
+            foreach (Vector3 vertex in mesh.vertices)
+            {
+                if (Mathf.Abs(vertex.x - centerX) > halfWidth || Mathf.Abs(vertex.z - centerZ) > halfLength) continue;
+                highest = Mathf.Max(highest, vertex.y);
+            }
+
+            return highest > float.MinValue ? highest : fallback;
+        }
+
+        // Cubo de lado 1, centrado, com normais por face (24 vértices). Guardado como asset do projeto (o prefab o referencia).
+        private static Mesh EnsureMountMesh()
+        {
+            Mesh existing = AssetDatabase.LoadAssetAtPath<Mesh>(MountMeshPath);
+            if (existing != null) return existing;
+
+            Vector3[] normals = { Vector3.right, Vector3.left, Vector3.up, Vector3.down, Vector3.forward, Vector3.back };
+            Vector3[] vertices = new Vector3[24];
+            Vector3[] vertexNormals = new Vector3[24];
+            Vector2[] uvs = new Vector2[24];
+            int[] triangles = new int[36];
+
+            for (int face = 0; face < 6; face++)
+            {
+                Vector3 n = normals[face];
+                Vector3 u = Mathf.Abs(n.y) > 0.5f ? Vector3.right : Vector3.up;
+                Vector3 v = Vector3.Cross(n, u);
+
+                Vector3 c = n * 0.5f;
+                Vector3[] corners = { c - u * 0.5f - v * 0.5f, c + u * 0.5f - v * 0.5f, c + u * 0.5f + v * 0.5f, c - u * 0.5f + v * 0.5f };
+                for (int k = 0; k < 4; k++)
+                {
+                    vertices[face * 4 + k] = corners[k];
+                    vertexNormals[face * 4 + k] = n;
+                }
+
+                uvs[face * 4] = new Vector2(0f, 0f);
+                uvs[face * 4 + 1] = new Vector2(1f, 0f);
+                uvs[face * 4 + 2] = new Vector2(1f, 1f);
+                uvs[face * 4 + 3] = new Vector2(0f, 1f);
+
+                // Frente das faces para fora: no Unity a normal da face é Cross(b - a, c - a) (horário visto de fora).
+                int b = face * 4;
+                bool outward = Vector3.Dot(Vector3.Cross(corners[1] - corners[0], corners[2] - corners[0]), n) > 0f;
+                int[] order = outward ? new[] { 0, 1, 2, 0, 2, 3 } : new[] { 0, 2, 1, 0, 3, 2 };
+                for (int k = 0; k < 6; k++) triangles[face * 6 + k] = b + order[k];
+            }
+
+            Mesh mesh = new Mesh { name = "LampMountCube", vertices = vertices, normals = vertexNormals, uv = uvs, triangles = triangles };
+            mesh.RecalculateBounds();
+            AssetDatabase.CreateAsset(mesh, MountMeshPath);
+            return mesh;
+        }
+
+        private static void EnsureReadable(string path)
+        {
+            if (AssetImporter.GetAtPath(path) is ModelImporter importer && !importer.isReadable)
+            {
+                importer.isReadable = true;
+                importer.SaveAndReimport();
             }
         }
 

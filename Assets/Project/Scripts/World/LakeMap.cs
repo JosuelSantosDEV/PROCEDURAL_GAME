@@ -209,11 +209,15 @@ namespace PROCEDURAL_GAME.World
         /// </summary>
         public bool Allows(LakeBand band, float x, float z, float d)
         {
-            // Sem lago por perto: tudo nasce normalmente, MENOS palmeiras (só existem junto da água).
-            if (d >= NoLake * 0.5f) return band != LakeBand.Palms;
+            // Sem lago por perto: tudo nasce normalmente, MENOS palmeiras (só existem junto da água) e plantas do fundo.
+            if (d >= NoLake * 0.5f) return band != LakeBand.Palms && band != LakeBand.LakeBed;
 
             switch (band)
             {
+                case LakeBand.LakeBed:
+                    // Só dentro da água; a profundidade é conferida em IsLakeBedDepth.
+                    return d < 0f;
+
                 case LakeBand.Palms:
                     if (d < settings.bareSandMeters || d >= settings.IntroEnd) return false;
                     return PatchAllows(true, x, z);
@@ -231,6 +235,18 @@ namespace PROCEDURAL_GAME.World
                     // Qualquer outro objeto só não nasce dentro da água.
                     return d >= 1f;
             }
+        }
+
+        /// <summary>
+        /// Verdadeiro se (<paramref name="x"/>, <paramref name="z"/>) está dentro de um lago e a água ali, acima do fundo de altura
+        /// <paramref name="height"/>, tem entre <paramref name="minDepth"/> e <paramref name="maxDepth"/> metros (plantas do fundo).
+        /// </summary>
+        public bool IsLakeBedDepth(float x, float z, float height, float minDepth, float maxDepth)
+        {
+            if (!Query(x, z, out float d, out float level, out _) || d >= 0f) return false;
+
+            float depth = level - height;
+            return depth >= minDepth && depth <= maxDepth;
         }
 
         // ---------------------------------------------------------------------------------------------------------------
