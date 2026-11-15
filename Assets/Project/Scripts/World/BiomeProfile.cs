@@ -129,6 +129,10 @@ namespace PROCEDURAL_GAME.World
         [Tooltip("O que nasce nesse bioma (árvores, pedras...). Cada item é um Scatter Profile. Lido uma vez, ao dar Play.")]
         public ScatterProfile[] scatter;
 
+        [Header("Inimigos")]
+        [Tooltip("Inimigos que podem surgir neste bioma (prefabs com o componente Zombie). Por enquanto só a ferramenta DEV os cria; o surgimento por chunk vem depois.")]
+        public GameObject[] enemies;
+
         /// <summary>O perfil de objetos que define as zonas do mundo (o primeiro com grupos e zonas, ex.: as árvores); nulo se não há.</summary>
         public ScatterProfile FindZoneProfile()
         {

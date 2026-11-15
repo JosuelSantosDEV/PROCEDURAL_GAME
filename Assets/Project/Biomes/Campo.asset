@@ -23,11 +23,44 @@ MonoBehaviour:
   rockSlopeStart: 0.8
   rockSlopeFull: 0.62
   colorVariation: 0.15
+  groundLayers: []
+  groundBlendMeters: 30
+  groundTexture: {fileID: 0}
+  groundTileMeters: 4
+  groundTextureStrength: 1
+  groundVertexInfluence: 0.5
   fogColor: {r: 0.55, g: 0.57, b: 0.6, a: 1}
   fogDensity: 0.014
   ambientColor: {r: 0.3, g: 0.32, b: 0.35, a: 1}
   lightColor: {r: 0.8, g: 0.82, b: 0.85, a: 1}
   lightIntensity: 0.8
   viewRadius: 0
+  shadowDistances: {x: 20, y: 30, z: 40}
+  lakes:
+    enabled: 0
+    cellSize: 520
+    chance: 0.3
+    radiusRange: {x: 28, y: 44}
+    maxDepth: 9
+    levelOffset: 6
+    clearRadius: 250
+    depressionMeters: 64
+    shoreReach: 100
+    bareSandMeters: 16
+    palmMeters: 30
+    mixMeters: 30
+    introMeters: 50
+    introPalmShare: 0.45
+    patchMeters: 20
+    patchGapMeters: 3.5
+    underwaterColor: {r: 0.04, g: 0.15, b: 0.17, a: 1}
+    underwaterVisibility: 22
+    waterMaterial: {fileID: 0}
+    sandTexture: {fileID: 0}
+    sandNormal: {fileID: 0}
+    bedTexture: {fileID: 0}
+    bedNormal: {fileID: 0}
   scatter:
   - {fileID: 11400000, guid: 8fbc2646e6823c6448c0ed0c72388aa1, type: 2}
+  enemies:
+  - {fileID: 7385583204222923038, guid: 8e507ed974c55254e8a984c39e3e0a07, type: 3}

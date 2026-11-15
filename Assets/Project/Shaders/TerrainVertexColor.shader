@@ -120,11 +120,19 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
             }
 
             // Lê a textura com o deslocamento da mancha; só na faixa de transição lê duas vezes. O ramo é seguro: o mipmap vem das derivadas passadas.
+            // Uma variável sempre inicializada e um único retorno: com três 'return' em ramos o compilador avisava "use of potentially
+            // uninitialized variable (SampleVaried)" no build. Mesmo resultado e mesmas leituras: 1 fora da transição, 2 dentro.
             half4 SampleVaried(TEXTURE2D_PARAM(tex, samp), float2 uvA, float2 uvB, half blend, float2 dx, float2 dy)
             {
-                if (blend <= 0.0h) return SAMPLE_TEXTURE2D_GRAD(tex, samp, uvA, dx, dy);
-                if (blend >= 1.0h) return SAMPLE_TEXTURE2D_GRAD(tex, samp, uvB, dx, dy);
-                return lerp(SAMPLE_TEXTURE2D_GRAD(tex, samp, uvA, dx, dy), SAMPLE_TEXTURE2D_GRAD(tex, samp, uvB, dx, dy), blend);
+                float2 firstUv = blend >= 1.0h ? uvB : uvA;
+                half4 result = SAMPLE_TEXTURE2D_GRAD(tex, samp, firstUv, dx, dy);
+
+                if (blend > 0.0h && blend < 1.0h)
+                {
+                    result = lerp(result, SAMPLE_TEXTURE2D_GRAD(tex, samp, uvB, dx, dy), blend);
+                }
+
+                return result;
             }
 
             struct Attributes

@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Text;
 using PROCEDURAL_GAME.CameraControl;
+using PROCEDURAL_GAME.Enemies;
 using PROCEDURAL_GAME.Player;
 using PROCEDURAL_GAME.UI;
 using PROCEDURAL_GAME.World;
@@ -149,6 +150,7 @@ namespace PROCEDURAL_GAME.DevTools
             DEV_BuildCamera();
             DEV_BuildHeadLamp();
             DEV_BuildSurvival();
+            DEV_BuildZombie();
 
             // Para medir no aparelho quanto a variação da textura do chão custa. É global: vale até fechar o jogo.
             DEV_CreateToggle(content, "VARIAÇÃO DA TEXTURA DO SOLO", Shader.GetGlobalFloat(DEV_TileVariationOffId) < 0.5f, 0f, 80f, 34,
@@ -281,6 +283,108 @@ namespace PROCEDURAL_GAME.DevTools
             UiKit.CreateButton(row, "Drink", "BEBER", new Vector2(240f, 80f), 30, stats.Drink);
             UiKit.CreateButton(row, "Eat", "COMER", new Vector2(240f, 80f), 30, stats.Eat);
             UiKit.CreateButton(row, "Hit", "ATAQUE -25%", new Vector2(280f, 80f), 30, () => stats.TakeDamage(0.25f));
+        }
+
+        // Zumbi: cria o primeiro inimigo do bioma na frente do jogador (perto, ou longe para testar a percepção) e testa cada reação.
+        // Cada botão fecha o painel (com ele aberto o tempo fica parado e a animação não anda). Com a IA ligada, ela decide sozinha
+        // (as reações dos botões ainda valem); desligada, fica parada para conferir as animações. O estado aparece no topo da tela.
+        private static Zombie DEV_testZombie;
+        private static bool DEV_zombieAiOn = true;
+        private static GUIStyle DEV_zombieLabelStyle;
+
+        private void DEV_BuildZombie()
+        {
+            if (world == null || biome == null || biome.enemies == null || biome.enemies.Length == 0 || biome.enemies[0] == null) return;
+
+            Text section = UiKit.CreateText(content, "Section", $"ZUMBI (TESTE) — {biome.enemies[0].name}", 30, TextAnchor.LowerLeft, UiKit.MutedTextColor);
+            UiKit.SetLayout(section.gameObject, preferredHeight: 56f);
+
+            RectTransform rowA = UiKit.CreateRect(content, "ZombieA");
+            UiKit.AddHorizontalLayout(rowA.gameObject, 12f, TextAnchor.MiddleCenter);
+            UiKit.SetLayout(rowA.gameObject, preferredHeight: 80f);
+            UiKit.CreateButton(rowA, "Spawn", "CRIAR A 10 M", new Vector2(300f, 80f), 30, () => DEV_SpawnZombie(10f));
+            UiKit.CreateButton(rowA, "SpawnFar", "CRIAR A 40 M", new Vector2(300f, 80f), 30, () => DEV_SpawnZombie(40f));
+            UiKit.CreateButton(rowA, "Remove", "REMOVER", new Vector2(260f, 80f), 30, DEV_RemoveZombie);
+
+            DEV_CreateToggle(content, "IA DO ZUMBI LIGADA", DEV_zombieAiOn, 0f, 80f, 34, on =>
+            {
+                DEV_zombieAiOn = on;
+                ZombieBrain brain = DEV_testZombie != null ? DEV_testZombie.GetComponent<ZombieBrain>() : null;
+                if (brain != null) brain.enabled = on;
+            });
+
+            RectTransform rowB = UiKit.CreateRect(content, "ZombieB");
+            UiKit.AddHorizontalLayout(rowB.gameObject, 12f, TextAnchor.MiddleCenter);
+            UiKit.SetLayout(rowB.gameObject, preferredHeight: 80f);
+            UiKit.CreateButton(rowB, "Attack", "ATACAR", new Vector2(215f, 80f), 30, () => DEV_ZombieAction(z => z.Attack()));
+            UiKit.CreateButton(rowB, "Hit", "ACERTAR", new Vector2(215f, 80f), 30, () => DEV_ZombieAction(z => z.TakeHit()));
+            UiKit.CreateButton(rowB, "Die", "MORRER", new Vector2(215f, 80f), 30, () => DEV_ZombieAction(z => z.Die()));
+            UiKit.CreateButton(rowB, "Devour", "DEVORAR", new Vector2(215f, 80f), 30, () => DEV_ZombieAction(z => z.Devour()));
+            UiKit.CreateButton(rowB, "Reset", "REINICIAR", new Vector2(215f, 80f), 30, () => DEV_ZombieAction(z => z.ResetState()));
+
+            RectTransform rowC = UiKit.CreateRect(content, "ZombieC");
+            UiKit.AddHorizontalLayout(rowC.gameObject, 12f, TextAnchor.MiddleCenter);
+            UiKit.SetLayout(rowC.gameObject, preferredHeight: 80f);
+            UiKit.CreateButton(rowC, "Scream", "GRITAR", new Vector2(215f, 80f), 30, () => DEV_ZombieAction(z => z.Scream()));
+        }
+
+        // Estado do zumbi de teste no topo da tela (Vagando / Perseguindo (viu) / ...), para conferir a percepção em jogo.
+        private void OnGUI()
+        {
+            if (DEV_testZombie == null) return;
+
+            ZombieBrain brain = DEV_testZombie.GetComponent<ZombieBrain>();
+            string text = brain != null ? brain.DebugText : DEV_testZombie.Current.ToString();
+            if (string.IsNullOrEmpty(text)) return;
+
+            if (DEV_zombieLabelStyle == null)
+            {
+                DEV_zombieLabelStyle = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(Screen.height * 0.03f), alignment = TextAnchor.UpperCenter };
+                DEV_zombieLabelStyle.normal.textColor = new Color(1f, 0.55f, 0.45f);
+            }
+
+            GUI.Label(new Rect(0f, Screen.height * 0.02f, Screen.width, Screen.height * 0.06f), "Zumbi: " + text, DEV_zombieLabelStyle);
+        }
+
+        private void DEV_SpawnZombie(float distance)
+        {
+            DEV_RemoveZombie();
+
+            Transform player = null;
+            GameObject tagged = GameObject.FindGameObjectWithTag("Player");
+            if (tagged != null) player = tagged.transform;
+
+            Vector3 forward = player != null ? player.forward : Vector3.forward;
+            forward.y = 0f;
+            forward = forward.sqrMagnitude > 0.0001f ? forward.normalized : Vector3.forward;
+
+            Vector3 position = world.TargetPosition + forward * distance;
+            position.y = world.GetHeight(position.x, position.z);
+
+            GameObject zombie = Instantiate(biome.enemies[0], position, Quaternion.LookRotation(-forward));
+            DEV_testZombie = zombie.GetComponent<Zombie>();
+
+            ZombieBrain brain = zombie.GetComponent<ZombieBrain>();
+            if (brain != null) brain.enabled = DEV_zombieAiOn;
+            DEV_Close();
+        }
+
+        private void DEV_RemoveZombie()
+        {
+            if (DEV_testZombie != null) Destroy(DEV_testZombie.gameObject);
+            DEV_testZombie = null;
+        }
+
+        private void DEV_ZombieAction(Action<Zombie> action)
+        {
+            if (DEV_testZombie == null)
+            {
+                statusText.text = "Crie o zumbi primeiro (CRIAR A 10 M).";
+                return;
+            }
+
+            DEV_Close();
+            action(DEV_testZombie);
         }
 
         private void DEV_BuildProfile(ScatterProfile profile)

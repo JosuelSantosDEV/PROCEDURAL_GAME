@@ -657,7 +657,7 @@ namespace PROCEDURAL_GAME.EditorTools
         /// em relação ao quadril: o oposto disso é a velocidade do corpo no espaço do modelo (x = direita, y = frente), em m/s (mediana).
         /// Devolve null se o modelo não puder ser medido; vetor zero para o clipe sem pé apoiado reconhecível.
         /// </summary>
-        private static Vector2[] MeasureBodyVelocities(GameObject modelAsset, AnimationClip[] clips)
+        internal static Vector2[] MeasureBodyVelocities(GameObject modelAsset, AnimationClip[] clips)
         {
             const int Samples = 60;
             const float StanceHeight = 0.05f;
