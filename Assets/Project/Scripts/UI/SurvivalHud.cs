@@ -29,6 +29,9 @@ namespace PROCEDURAL_GAME.UI
         [Tooltip("Nome da cena do menu inicial (precisa estar em File > Build Settings).")]
         [SerializeField] private string menuSceneName = "MainMenu";
 
+        [Tooltip("Morto por um inimigo: tempo (s) até a tela de morte, enquanto ele devora o corpo e a câmera sobe (PlayerCameraController).")]
+        [SerializeField, Min(1f)] private float devouredScreenDelay = 10f;
+
         private PlayerStats stats;
         private PlayerActions actions;
         private RectTransform lifeFill;
@@ -175,7 +178,9 @@ namespace PROCEDURAL_GAME.UI
         // A tela de morte só entra depois da animação. O Esc/voltar da pausa devolveria o tempo por baixo dela.
         private void OnDied()
         {
-            deathScreenAt = Time.unscaledTime + actions.DeathSeconds + DeathScreenDelayAfterClip;
+            // Morto por um inimigo: a cena do devorar acontece antes da tela. Outras mortes (sede, fome): só a animação.
+            float delay = actions.Killer != null ? devouredScreenDelay : actions.DeathSeconds + DeathScreenDelayAfterClip;
+            deathScreenAt = Time.unscaledTime + delay;
 
             InGameMenu pauseMenu = FindObjectOfType<InGameMenu>();
             if (pauseMenu != null) pauseMenu.enabled = false;

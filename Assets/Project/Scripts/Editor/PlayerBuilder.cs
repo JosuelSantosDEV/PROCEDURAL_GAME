@@ -34,10 +34,21 @@ namespace PROCEDURAL_GAME.EditorTools
         // Sequência de ataque: gancho, chute (projeto antigo) e direto. Morte: projeto antigo. Gancho, direto, agachar e levantar: Mixamo, baixados pelo usuário.
         private const string HookPath = Root + "/Animations/Hook.fbx";
         private const string KickPath = Root + "/Animations/Chute.fbx";
-        private const string CrossPath = Root + "/Animations/Cross Punch.fbx";
+        // 3º golpe: Surprise Uppercut (Mixamo, baixado pelo usuário; substituiu o direto, "Cross Punch", que saiu da sequência). Como o gancho,
+        // avança o corpo no próprio clipe (deslocamento na pose).
+        private const string UppercutPath = Root + "/Animations/Surprise Uppercut.fbx";
         private const string DeathPath = Root + "/Animations/Morte.fbx";
         private const string CrouchDownPath = Root + "/Animations/Standing To Crouched.fbx";
         private const string CrouchUpPath = Root + "/Animations/Crouched To Standing.fbx";
+
+        // Reação a golpe recebido: a do projeto antigo (Mixamo, mesmo esqueleto do Player, sem eventos). Opcional: sem ela o golpe só tira vida.
+        private const string HurtPath = Root + "/Animations/Acertado.fbx";
+
+        // Duração da reação na tela (s): o clipe tem ~1,4 s, longo demais no meio de uma luta. Acelerada até HurtMaxSpeed; o jogador volta a
+        // andar em HurtRecoverFraction dela (o resto do clipe sai em fade para a locomoção). Recuperação mais rápida, pedido do usuário.
+        private const float HurtTargetSeconds = 0.6f;
+        private const float HurtMaxSpeed = 2.6f;
+        private const float HurtRecoverFraction = 0.6f;
 
         // Fim do pulo em movimento: desce com a pose de queda e rola ao tocar o chão (Mixamo "Falling To Roll", baixado pelo usuário).
         // Baixado SEM "In Place": o avanço da rolagem é medido no clipe e aplicado pelo CharacterController.
@@ -125,18 +136,24 @@ namespace PROCEDURAL_GAME.EditorTools
         private const float BaseFirstPersonForwardOffset = 0.05f;
 
         // Movimento (valores do jogo em escala 1, multiplicados por PlayerScale: mesma sensação de pulo e de queda do corpo menor).
-        private const float BaseJumpHeight = 1.5f;
+        // Pulos 20% mais altos (pedido do usuário em 2026-11-17): parado 1,5 -> 1,8; em movimento 1,1 -> 1,32 (escala 1).
+        private const float BaseJumpHeight = 1.8f;
         private const float BaseGravity = -20f;
         private const float BaseGroundedStick = -2f;
 
-        // Pulo em movimento (escala 1): 2,2 m e -22 m/s² na escala 2x. Sai do chão a ~10 m/s em vez de ~15,5 m/s e sobe em 0,45 s.
-        private const float BaseMovingJumpHeight = 1.1f;
+        // Pulo em movimento (escala 1): 2,64 m e -22 m/s² na escala 2x. Sai do chão a ~10,8 m/s e sobe em ~0,49 s (~0,98 s no ar).
+        private const float BaseMovingJumpHeight = 1.32f;
         private const float BaseMovingJumpGravity = -11f;
 
         // No ar (escala 1): a manete muda a velocidade com esta aceleração (m/s²); sem manete o embalo continua. Pulo PARADO: velocidade
         // para a frente do corpo (m/s), menor que a de andar, para o salto parado também sair do lugar.
         private const float BaseAirAcceleration = 4f;
-        private const float BaseStandingJumpForward = 1.25f;
+        private const float BaseStandingJumpForward = 1.5f;
+
+        // Pulo em movimento vai mais longe (pedido do usuário): o embalo da decolagem é multiplicado por isto (e a correção da manete no ar
+        // mira a mesma velocidade aumentada, senão o embalo extra sumia no ar). Com o pulo 20% mais alto (~10% mais tempo no ar), correndo
+        // a 8,5 m/s o salto vai a ~10 m (era ~8,9 m a 10 m/s) e andando a ~6,5 m (era ~4,9 m).
+        private const float MovingJumpSpeedBoost = 1.2f;
 
         // Fade da corrida para a pose do pulo (s). Com 0,05 s a pose trocava de uma vez.
         private const float MovingJumpEntryFade = 0.2f;
@@ -147,7 +164,8 @@ namespace PROCEDURAL_GAME.EditorTools
         // Duração de cada golpe na tela (s): a animação é acelerada ou freada para caber aqui, sem passar destes limites de velocidade.
         private const float HookTargetSeconds = 1.5f;
         private const float KickTargetSeconds = 1.1f;
-        private const float CrossTargetSeconds = 0.9f;
+        // Uppercut 25% mais lento (pedido do usuário): o clipe tem 3,5 s e tocava a x2 (1,75 s); agora x1,5 (2,33 s).
+        private const float UppercutTargetSeconds = 2.33f;
         private const float MinAttackSpeed = 0.75f;
         private const float MaxAttackSpeed = 2f;
 
@@ -165,7 +183,8 @@ namespace PROCEDURAL_GAME.EditorTools
         // [MinCadence, MaxCadence] em relação à velocidade natural do clipe (medida em MeasureBodyVelocities): aí são trazidas para dentro
         // do limite, para os pés não deslizarem.
         private const float TunedWalkSpeed = 5.5f;
-        private const float TunedSprintSpeed = 10f;
+        // Corrida 15% mais lenta (pedido do usuário em 2026-11-17): era 10 m/s. A zumbi tem teto de corrida abaixo disto (Zombie.maxRunSpeed).
+        private const float TunedSprintSpeed = 8.5f;
         private const float MinCadence = 0.75f;
         private const float MaxCadence = 1.35f;
         private const float FallbackWalkNaturalSpeed = 1.5f;
@@ -234,18 +253,27 @@ namespace PROCEDURAL_GAME.EditorTools
                 // O gancho avança e recua no próprio clipe: esse deslocamento precisa ficar na pose.
                 hook = EnsureMixamoClip(HookPath, false, true),
                 kick = EnsureMixamoClip(KickPath, false),
-                cross = EnsureMixamoClip(CrossPath, false),
+                // Uppercut: o avanço do clipe NÃO fica na pose (na pose o corpo avançava e, no fim do clipe, voltava de uma vez para a cápsula:
+                // o "teleporte" que o usuário viu). Vira root motion (descartado pelo Animator) e o PlayerActions move a CÁPSULA pela curva
+                // medida no clipe, no ponto em que a animação está: o Player termina onde o golpe termina. Avatar próprio do arquivo.
+                uppercut = EnsureMixamoClip(UppercutPath, false, false, ownAvatar: true),
                 death = EnsureMixamoClip(DeathPath, false),
                 crouchDown = EnsureMixamoClip(CrouchDownPath, false),
-                crouchUp = EnsureMixamoClip(CrouchUpPath, false)
+                crouchUp = EnsureMixamoClip(CrouchUpPath, false),
+                hurt = AssetImporter.GetAtPath(HurtPath) != null ? EnsureMixamoClip(HurtPath, false, false, ownAvatar: true) : null
             };
-            if (actionClips.hook == null || actionClips.kick == null || actionClips.cross == null || actionClips.death == null || actionClips.crouchDown == null || actionClips.crouchUp == null) return;
+            if (actionClips.hurt == null) Debug.LogWarning($"'{HurtPath}' não encontrado: golpes recebidos só tiram vida, sem reação.");
+            if (actionClips.hook == null || actionClips.kick == null || actionClips.uppercut == null || actionClips.death == null || actionClips.crouchDown == null || actionClips.crouchUp == null) return;
 
             // Fases de cada golpe: o fim do movimento rápido da mão/pé é onde começa a recuperação (cancelável).
-            Vector2 hookWindow = MeasureStrikeWindow(modelAsset, actionClips.hook, "gancho", new Vector2(0.3f, 0.5f));
-            Vector2 kickWindow = MeasureStrikeWindow(modelAsset, actionClips.kick, "chute", new Vector2(0.386f, 0.499f));
-            Vector2 crossWindow = MeasureStrikeWindow(modelAsset, actionClips.cross, "direto", new Vector2(0.3f, 0.5f));
+            // O membro mais rápido (mão ou pé) é o que golpeia: é ele que acerta os inimigos (PlayerActions).
+            Vector2 hookWindow = MeasureStrikeWindow(modelAsset, actionClips.hook, "gancho", new Vector2(0.3f, 0.5f), HumanBodyBones.RightHand, out HumanBodyBones hookLimb);
+            Vector2 kickWindow = MeasureStrikeWindow(modelAsset, actionClips.kick, "chute", new Vector2(0.386f, 0.499f), HumanBodyBones.RightFoot, out HumanBodyBones kickLimb);
+            Vector2 uppercutWindow = MeasureStrikeWindow(modelAsset, actionClips.uppercut, "uppercut", new Vector2(0.3f, 0.5f), HumanBodyBones.RightHand, out HumanBodyBones uppercutLimb);
             Debug.Log("Chute no projeto antigo (evento de acerto): 0,39 a 0,50 do clipe. Compare com a medição acima.");
+
+            // Deslocamento do uppercut ao longo do clipe (a cápsula do Player acompanha).
+            MeasureActionTravel(modelAsset, actionClips.uppercut, "uppercut", out AnimationCurve uppercutTravelX, out AnimationCurve uppercutTravelZ);
 
             // Rolagem do pulo em movimento (opcional: sem o arquivo, o pulo em movimento pousa normal).
             // Natação (opcional: sem os clipes, o Player anda no fundo do lago como antes).
@@ -346,13 +374,20 @@ namespace PROCEDURAL_GAME.EditorTools
             actionsSo.FindProperty("animator").objectReferenceValue = animator;
             actionsSo.FindProperty("hookSeconds").floatValue = actionClips.hook.length / AttackSpeed(actionClips.hook, HookTargetSeconds);
             actionsSo.FindProperty("kickSeconds").floatValue = actionClips.kick.length / AttackSpeed(actionClips.kick, KickTargetSeconds);
-            actionsSo.FindProperty("crossSeconds").floatValue = actionClips.cross.length / AttackSpeed(actionClips.cross, CrossTargetSeconds);
+            actionsSo.FindProperty("uppercutSeconds").floatValue = actionClips.uppercut.length / AttackSpeed(actionClips.uppercut, UppercutTargetSeconds);
             actionsSo.FindProperty("deathSeconds").floatValue = actionClips.death.length;
             actionsSo.FindProperty("crouchDownSeconds").floatValue = actionClips.crouchDown.length;
             actionsSo.FindProperty("crouchUpSeconds").floatValue = actionClips.crouchUp.length;
             actionsSo.FindProperty("hookHitWindow").vector2Value = hookWindow;
             actionsSo.FindProperty("kickHitWindow").vector2Value = kickWindow;
-            actionsSo.FindProperty("crossHitWindow").vector2Value = crossWindow;
+            actionsSo.FindProperty("uppercutHitWindow").vector2Value = uppercutWindow;
+            actionsSo.FindProperty("hookLimb").intValue = (int)hookLimb;
+            actionsSo.FindProperty("kickLimb").intValue = (int)kickLimb;
+            actionsSo.FindProperty("uppercutLimb").intValue = (int)uppercutLimb;
+            actionsSo.FindProperty("uppercutTravelX").animationCurveValue = uppercutTravelX;
+            actionsSo.FindProperty("uppercutTravelZ").animationCurveValue = uppercutTravelZ;
+            actionsSo.FindProperty("hurtSeconds").floatValue = actionClips.hurt != null ? actionClips.hurt.length / HurtSpeed(actionClips.hurt) : 0f;
+            actionsSo.FindProperty("hurtRecoverFraction").floatValue = HurtRecoverFraction;
             actionsSo.ApplyModifiedPropertiesWithoutUndo();
 
             GetOrAdd<SurvivalHud>(player);
@@ -431,7 +466,9 @@ namespace PROCEDURAL_GAME.EditorTools
         /// </summary>
         // bakeRootXZ: o deslocamento horizontal do clipe fica na pose (o corpo avança e recua, a cápsula do Player não sai do lugar). Sem isso ele
         // vira root motion, que o jogo não aplica, e simplesmente some.
-        private static AnimationClip EnsureMixamoClip(string path, bool loop, bool bakeRootXZ = false)
+        // ownAvatar: o arquivo cria o PRÓPRIO Avatar (o Humanoid converte para o esqueleto do Player). Para clipes cuja pose de referência do
+        // esqueleto não bate com a do Player.fbx: copiar o Avatar dele dava "rig import warnings" (caso do Acertado.fbx do projeto antigo).
+        private static AnimationClip EnsureMixamoClip(string path, bool loop, bool bakeRootXZ = false, bool ownAvatar = false)
         {
             ModelImporter importer = AssetImporter.GetAtPath(path) as ModelImporter;
             if (importer == null)
@@ -447,11 +484,14 @@ namespace PROCEDURAL_GAME.EditorTools
                 return null;
             }
 
-            if (importer.animationType != ModelImporterAnimationType.Human || importer.avatarSetup != ModelImporterAvatarSetup.CopyFromOther || importer.sourceAvatar != avatar)
+            bool avatarOk = importer.animationType == ModelImporterAnimationType.Human && (ownAvatar
+                ? importer.avatarSetup == ModelImporterAvatarSetup.CreateFromThisModel
+                : importer.avatarSetup == ModelImporterAvatarSetup.CopyFromOther && importer.sourceAvatar == avatar);
+            if (!avatarOk)
             {
                 importer.animationType = ModelImporterAnimationType.Human;
-                importer.avatarSetup = ModelImporterAvatarSetup.CopyFromOther;
-                importer.sourceAvatar = avatar;
+                importer.avatarSetup = ownAvatar ? ModelImporterAvatarSetup.CreateFromThisModel : ModelImporterAvatarSetup.CopyFromOther;
+                importer.sourceAvatar = ownAvatar ? null : avatar;
                 importer.importAnimation = true;
                 importer.SaveAndReimport();
                 importer = AssetImporter.GetAtPath(path) as ModelImporter;
@@ -521,6 +561,7 @@ namespace PROCEDURAL_GAME.EditorTools
             so.FindProperty("standingJumpWindUp").floatValue = standingWindUp;
             so.FindProperty("airAcceleration").floatValue = BaseAirAcceleration * PlayerScale;
             so.FindProperty("standingJumpForwardSpeed").floatValue = BaseStandingJumpForward * PlayerScale;
+            so.FindProperty("movingJumpSpeedBoost").floatValue = MovingJumpSpeedBoost;
             so.ApplyModifiedPropertiesWithoutUndo();
             EditorUtility.SetDirty(movement);
         }
@@ -845,9 +886,11 @@ namespace PROCEDURAL_GAME.EditorTools
             // Ações que prendem o corpo (PlayerActions).
             controller.AddParameter("Hook", AnimatorControllerParameterType.Trigger);
             controller.AddParameter("Kick", AnimatorControllerParameterType.Trigger);
-            controller.AddParameter("Cross", AnimatorControllerParameterType.Trigger);
+            controller.AddParameter("Uppercut", AnimatorControllerParameterType.Trigger);
             controller.AddParameter("Collect", AnimatorControllerParameterType.Trigger);
             controller.AddParameter("Die", AnimatorControllerParameterType.Trigger);
+            // Golpe recebido (PlayerActions.ReceiveHit): reação curta, de qualquer estado em terra.
+            controller.AddParameter("Hurt", AnimatorControllerParameterType.Trigger);
             // Golpe em andamento (PlayerActions). Desligado no meio do golpe = recuperação cancelada pela manete: volta a andar.
             controller.AddParameter("Attacking", AnimatorControllerParameterType.Bool);
             // Pulo em movimento descendo (vai rolar ao tocar o chão), rolando no chão e o ponto (0..1) do clipe Falling To Roll (PlayerAnimator).
@@ -929,7 +972,7 @@ namespace PROCEDURAL_GAME.EditorTools
             AddActionTriggers(locomotion, actionStates);
 
             // Recuperação do golpe cancelada (PlayerActions): pulo pelo gatilho de sempre; manete inclinada = Attacking desligado no meio do golpe.
-            foreach (AnimatorState attack in new[] { actionStates.hook, actionStates.kick, actionStates.cross })
+            foreach (AnimatorState attack in new[] { actionStates.hook, actionStates.kick, actionStates.uppercut })
             {
                 AddJumpTransitions(attack, air, airStanding, AttackCancelFade);
 
@@ -1043,8 +1086,20 @@ namespace PROCEDURAL_GAME.EditorTools
             // Fim das ações: volta ao idle (se a manete estiver inclinada, o Idle0 sai logo para a locomoção).
             AddExit(actionStates.hook, states[0], actionClips.hook, true);
             AddExit(actionStates.kick, states[0], actionClips.kick, true);
-            AddExit(actionStates.cross, states[0], actionClips.cross, true);
+            AddExit(actionStates.uppercut, states[0], actionClips.uppercut, true);
             AddExit(actionStates.crouchUp, states[0], actionClips.crouchUp);
+            if (actionStates.hurt != null)
+            {
+                // Recuperado (a partir de HurtRecoverFraction) com a manete inclinada: sai direto para a locomoção, sem esperar o fim do clipe.
+                AnimatorStateTransition recover = actionStates.hurt.AddTransition(locomotion);
+                recover.hasExitTime = true;
+                recover.exitTime = HurtRecoverFraction;
+                recover.hasFixedDuration = true;
+                recover.duration = AttackCancelFade;
+                recover.AddCondition(AnimatorConditionMode.Greater, MoveSpeed, "Speed");
+
+                AddExit(actionStates.hurt, states[0], actionClips.hurt, true);
+            }
             return states[0];
         }
 
@@ -1092,19 +1147,21 @@ namespace PROCEDURAL_GAME.EditorTools
         {
             public AnimationClip hook;
             public AnimationClip kick;
-            public AnimationClip cross;
+            public AnimationClip uppercut;
             public AnimationClip death;
             public AnimationClip crouchDown;
             public AnimationClip crouchUp;
+            public AnimationClip hurt;
         }
 
         private struct ActionStates
         {
             public AnimatorState hook;
             public AnimatorState kick;
-            public AnimatorState cross;
+            public AnimatorState uppercut;
             public AnimatorState crouchDown;
             public AnimatorState crouchUp;
+            public AnimatorState hurt;
         }
 
         private static ActionStates BuildActionStates(AnimatorStateMachine machine, ActionClips clips)
@@ -1113,27 +1170,27 @@ namespace PROCEDURAL_GAME.EditorTools
             {
                 hook = AddClipState(machine, "Hook", clips.hook),
                 kick = AddClipState(machine, "Kick", clips.kick),
-                cross = AddClipState(machine, "Cross", clips.cross),
+                uppercut = AddClipState(machine, "Uppercut", clips.uppercut),
                 crouchDown = AddClipState(machine, "CrouchDown", clips.crouchDown),
                 crouchUp = AddClipState(machine, "CrouchUp", clips.crouchUp)
             };
 
             states.hook.speed = AttackSpeed(clips.hook, HookTargetSeconds);
             states.kick.speed = AttackSpeed(clips.kick, KickTargetSeconds);
-            states.cross.speed = AttackSpeed(clips.cross, CrossTargetSeconds);
-            Debug.Log($"Golpes: gancho {clips.hook.length:0.00} s x{states.hook.speed:0.00}, chute {clips.kick.length:0.00} s x{states.kick.speed:0.00}, direto {clips.cross.length:0.00} s x{states.cross.speed:0.00}.");
+            states.uppercut.speed = AttackSpeed(clips.uppercut, UppercutTargetSeconds);
+            Debug.Log($"Golpes: gancho {clips.hook.length:0.00} s x{states.hook.speed:0.00}, chute {clips.kick.length:0.00} s x{states.kick.speed:0.00}, uppercut {clips.uppercut.length:0.00} s x{states.uppercut.speed:0.00}.");
 
             // Encadear golpes: de um golpe direto ao seguinte, sem passar pelo idle.
             AddTrigger(states.hook, states.kick, "Kick", AttackChainFade);
-            AddTrigger(states.hook, states.cross, "Cross", AttackChainFade);
-            AddTrigger(states.kick, states.cross, "Cross", AttackChainFade);
+            AddTrigger(states.hook, states.uppercut, "Uppercut", AttackChainFade);
+            AddTrigger(states.kick, states.uppercut, "Uppercut", AttackChainFade);
             AddTrigger(states.kick, states.hook, "Hook", AttackChainFade);
-            AddTrigger(states.cross, states.hook, "Hook", AttackChainFade);
-            AddTrigger(states.cross, states.kick, "Kick", AttackChainFade);
+            AddTrigger(states.uppercut, states.hook, "Hook", AttackChainFade);
+            AddTrigger(states.uppercut, states.kick, "Kick", AttackChainFade);
 
             // Durante o fade de um golpe para o seguinte, as saídas do golpe novo (pulo, cancelamento) já valem: o Animator nunca fica
             // esperando o fade terminar enquanto a física já pulou.
-            foreach (AnimatorState attack in new[] { states.hook, states.kick, states.cross })
+            foreach (AnimatorState attack in new[] { states.hook, states.kick, states.uppercut })
             {
                 foreach (AnimatorStateTransition chain in attack.transitions) chain.interruptionSource = TransitionInterruptionSource.Destination;
             }
@@ -1147,6 +1204,22 @@ namespace PROCEDURAL_GAME.EditorTools
             die.hasExitTime = false;
             die.duration = 0.15f;
             die.AddCondition(AnimatorConditionMode.If, 0f, "Die");
+
+            // Golpe recebido: de qualquer estado (criada DEPOIS da morte, que tem prioridade), recomeça se vier outro golpe. O
+            // PlayerActions não a pede no ar, rolando, nadando, morto nem no impacto do próprio golpe.
+            if (clips.hurt != null)
+            {
+                states.hurt = AddClipState(machine, "Hurt", clips.hurt);
+                states.hurt.speed = HurtSpeed(clips.hurt);
+
+                AnimatorStateTransition hurt = machine.AddAnyStateTransition(states.hurt);
+                hurt.canTransitionToSelf = true;
+                hurt.hasExitTime = false;
+                hurt.hasFixedDuration = true;
+                hurt.duration = 0.08f;
+                hurt.AddCondition(AnimatorConditionMode.If, 0f, "Hurt");
+                Debug.Log($"Reação a golpe: {clips.hurt.length:0.00} s x{states.hurt.speed:0.00}.");
+            }
 
             return states;
         }
@@ -1162,11 +1235,13 @@ namespace PROCEDURAL_GAME.EditorTools
         {
             AddTrigger(from, states.hook, "Hook");
             AddTrigger(from, states.kick, "Kick");
-            AddTrigger(from, states.cross, "Cross");
+            AddTrigger(from, states.uppercut, "Uppercut");
             AddTrigger(from, states.crouchDown, "Collect");
         }
 
         private static float AttackSpeed(AnimationClip clip, float targetSeconds) => Mathf.Clamp(clip.length / targetSeconds, MinAttackSpeed, MaxAttackSpeed);
+
+        private static float HurtSpeed(AnimationClip clip) => Mathf.Clamp(clip.length / HurtTargetSeconds, 1f, HurtMaxSpeed);
 
         private static void AddTrigger(AnimatorState from, AnimatorState to, string trigger, float duration = 0.1f)
         {
@@ -1356,8 +1431,9 @@ namespace PROCEDURAL_GAME.EditorTools
         /// Janela do impacto de um golpe (fração 0..1 do clipe): o trecho em que a mão ou o pé que golpeia (o mais rápido em relação ao
         /// quadril) passa de 50% da velocidade de pico até cair abaixo de 35% dela. Depois disso o golpe está voltando: é a recuperação.
         /// </summary>
-        private static Vector2 MeasureStrikeWindow(GameObject modelAsset, AnimationClip clip, string label, Vector2 fallback)
+        private static Vector2 MeasureStrikeWindow(GameObject modelAsset, AnimationClip clip, string label, Vector2 fallback, HumanBodyBones fallbackLimb, out HumanBodyBones strikingLimb)
         {
+            strikingLimb = fallbackLimb;
             const int Samples = 90;
             HumanBodyBones[] limbs = { HumanBodyBones.LeftHand, HumanBodyBones.RightHand, HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot };
             string[] limbNames = { "mão esquerda", "mão direita", "pé esquerdo", "pé direito" };
@@ -1415,6 +1491,7 @@ namespace PROCEDURAL_GAME.EditorTools
                 while (end < Samples && Speed(limb, end + 1) >= 0.35f * peakSpeed) end++;
 
                 Vector2 window = new Vector2((start - 1f) / Samples, (float)end / Samples);
+                strikingLimb = limbs[limb];
                 Debug.Log($"Golpe {label}: impacto de {window.x:0.00} a {window.y:0.00} do clipe ({limbNames[limb]}, pico {peakSpeed:0.0} m/s na escala 1); recuperação cancelável a partir de {window.y:0.00}.");
                 return window;
             }
@@ -1545,6 +1622,79 @@ namespace PROCEDURAL_GAME.EditorTools
             finally
             {
                 if (temp != null) Object.DestroyImmediate(temp);
+            }
+        }
+
+        /// <summary>
+        /// Deslocamento do corpo ao longo de um golpe (curva RootT do humanoide = centro do corpo): x = para a direita, z = para a frente do
+        /// personagem no início do clipe, em metros na escala do Player, em função do ponto do clipe (0 a 1), a partir do início. O
+        /// PlayerActions move a cápsula por essa curva no ponto em que a animação está. Curvas vazias = clipe sem deslocamento.
+        /// </summary>
+        private static void MeasureActionTravel(GameObject modelAsset, AnimationClip clip, string label, out AnimationCurve travelX, out AnimationCurve travelZ)
+        {
+            const int Samples = 60;
+            travelX = new AnimationCurve();
+            travelZ = new AnimationCurve();
+
+            AnimationCurve rootX = AnimationUtility.GetEditorCurve(clip, EditorCurveBinding.FloatCurve(string.Empty, typeof(Animator), "RootT.x"));
+            AnimationCurve rootZ = AnimationUtility.GetEditorCurve(clip, EditorCurveBinding.FloatCurve(string.Empty, typeof(Animator), "RootT.z"));
+            if (rootX == null || rootZ == null || clip.length <= 0.01f)
+            {
+                Debug.LogWarning($"Golpe {label}: sem curva de deslocamento no clipe; o corpo fica no lugar.");
+                return;
+            }
+
+            // Unidades do avatar -> metros na escala 1 (como na rolagem).
+            float humanScale = 1f;
+            GameObject temp = null;
+            try
+            {
+                temp = (GameObject)Object.Instantiate(modelAsset);
+                temp.hideFlags = HideFlags.HideAndDontSave;
+                Animator probe = temp.GetComponent<Animator>();
+                if (probe != null && probe.isHuman) humanScale = probe.humanScale;
+            }
+            finally
+            {
+                if (temp != null) Object.DestroyImmediate(temp);
+            }
+
+            if (humanScale < 0.5f || humanScale > 2f) humanScale = 1f;
+
+            float scale = humanScale * PlayerScale;
+            float x0 = rootX.Evaluate(0f);
+            float z0 = rootZ.Evaluate(0f);
+            Keyframe[] keysX = new Keyframe[Samples + 1];
+            Keyframe[] keysZ = new Keyframe[Samples + 1];
+            float farthest = 0f;
+            for (int i = 0; i <= Samples; i++)
+            {
+                float phase = (float)i / Samples;
+                float t = phase * clip.length;
+                keysX[i] = new Keyframe(phase, (rootX.Evaluate(t) - x0) * scale);
+                keysZ[i] = new Keyframe(phase, (rootZ.Evaluate(t) - z0) * scale);
+                farthest = Mathf.Max(farthest, new Vector2(keysX[i].value, keysZ[i].value).magnitude);
+            }
+
+            // Tangentes lineares: entre amostras o avanço é constante, sem "ondas" da interpolação.
+            SetLinearTangents(keysX);
+            SetLinearTangents(keysZ);
+            travelX = new AnimationCurve(keysX);
+            travelZ = new AnimationCurve(keysZ);
+
+            Vector2 end = new Vector2(keysX[Samples].value, keysZ[Samples].value);
+            Debug.Log($"Golpe {label}: o corpo vai até {farthest:0.00} m do ponto de partida e termina a {end.magnitude:0.00} m " +
+                      $"({end.y:0.00} m para a frente, {end.x:0.00} m para o lado); a cápsula do Player acompanha (sem voltar ao início).");
+        }
+
+        private static void SetLinearTangents(Keyframe[] keys)
+        {
+            for (int i = 0; i < keys.Length; i++)
+            {
+                float slopeIn = i > 0 ? (keys[i].value - keys[i - 1].value) / (keys[i].time - keys[i - 1].time) : 0f;
+                float slopeOut = i < keys.Length - 1 ? (keys[i + 1].value - keys[i].value) / (keys[i + 1].time - keys[i].time) : 0f;
+                keys[i].inTangent = slopeIn;
+                keys[i].outTangent = slopeOut;
             }
         }
 

@@ -77,8 +77,15 @@ namespace PROCEDURAL_GAME.Player
         /// <summary>Ferramenta DEV: para de contar sede e fome, para trabalhar no resto do jogo sem morrer a cada 3 min.</summary>
         public static bool DEV_NeedsPaused { get; set; }
 
+        /// <summary>Ferramenta DEV: vida e energia infinitas (golpes, sede, fome, corrida e ataques não gastam nada; nunca morre).</summary>
+        public static bool DEV_Infinite { get; set; }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
-        private static void DEV_ClearStatics() => DEV_NeedsPaused = false;
+        private static void DEV_ClearStatics()
+        {
+            DEV_NeedsPaused = false;
+            DEV_Infinite = false;
+        }
 #endif
 
         /// <summary>Vida de 0 a 1.</summary>
@@ -178,6 +185,9 @@ namespace PROCEDURAL_GAME.Player
         /// <summary>Gasta energia de uma ação (ataque). Falso = sem energia, a ação não acontece.</summary>
         public bool TrySpendEnergy(float amount)
         {
+#if UNITY_EDITOR || DEV_TOOLS
+            if (DEV_Infinite && !IsDead) return true;
+#endif
             if (IsDead || exhausted || Energy <= 0f) return false;
 
             lastEnergyUse = Time.time;
@@ -201,6 +211,19 @@ namespace PROCEDURAL_GAME.Player
 
         private void UpdateEnergy(float dt)
         {
+#if UNITY_EDITOR || DEV_TOOLS
+            if (DEV_Infinite)
+            {
+                Energy = 1f;
+                if (exhausted)
+                {
+                    exhausted = false;
+                    movement.SprintBlocked = false;
+                }
+
+                return;
+            }
+#endif
             if (movement.IsSprintMoving)
             {
                 lastEnergyUse = Time.time;
@@ -231,6 +254,9 @@ namespace PROCEDURAL_GAME.Player
 
         private void SetLife(float value)
         {
+#if UNITY_EDITOR || DEV_TOOLS
+            if (DEV_Infinite) value = 1f;
+#endif
             Life = Mathf.Clamp01(value);
             if (Life > 0f || IsDead) return;
 

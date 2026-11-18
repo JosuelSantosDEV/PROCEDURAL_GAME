@@ -23,8 +23,11 @@ namespace PROCEDURAL_GAME.Player
         [Tooltip("Velocidade ao correr (segurando Shift / clique do analógico esquerdo), em metros por segundo.")]
         [SerializeField, Min(0f)] private float sprintSpeed = 8f;
 
-        [Tooltip("Quão rápido o personagem vira para a direção do movimento, em graus por segundo.")]
+        [Tooltip("Quão rápido o personagem vira para a direção do movimento, em graus por segundo. No chão a DIREÇÃO do deslocamento também vira nesta velocidade (não muda de uma vez): o corpo nunca anda de lado ou de ré com a animação de andar para a frente.")]
         [SerializeField, Min(0f)] private float rotationSpeed = 720f;
+
+        [Tooltip("Rampa de saída (s): tempo para ir de parado até a velocidade de ANDAR (correr leva proporcionalmente mais). A animação de andar entra nesse tempo (fade + marcha), então o deslocamento não fica à frente da animação. Parar continua na hora. 0 = sai na velocidade cheia. Vale também para o giro do corpo parado em 1ª pessoa.")]
+        [SerializeField, Range(0f, 0.6f)] private float startRampSeconds = 0.2f;
 
         [Tooltip("Durante um ataque: velocidade (graus por segundo) com que o corpo vira para onde a manete aponta (3ª pessoa) ou para a câmera (1ª). Mais lenta que a normal, para o golpe mudar de direção sem o corpo girar de uma vez.")]
         [SerializeField, Min(0f)] private float actionTurnSpeed = 450f;
@@ -44,7 +47,10 @@ namespace PROCEDURAL_GAME.Player
         [SerializeField, Min(0f)] private float airAcceleration = 8f;
 
         [Tooltip("Pulo PARADO: o corpo sai para a frente com esta velocidade (m/s). Menor que a de andar: o pulo em movimento vai mais longe.")]
-        [SerializeField, Min(0f)] private float standingJumpForwardSpeed = 2.5f;
+        [SerializeField, Min(0f)] private float standingJumpForwardSpeed = 3f;
+
+        [Tooltip("Pulo em movimento: o embalo da decolagem é multiplicado por isto (salto mais longo). No ar, a correção da manete mira a mesma velocidade aumentada, senão o embalo extra sumia. O menu Setup Player Model grava.")]
+        [SerializeField, Range(1f, 1.6f)] private float movingJumpSpeedBoost = 1.2f;
 
         [Header("Gravidade")]
         [Tooltip("Aceleração da gravidade (negativa = para baixo), em m/s².")]
@@ -159,6 +165,20 @@ namespace PROCEDURAL_GAME.Player
         private Vector3 rollDirection;
         private Vector3 airVelocity;
         private bool airborne;
+
+        // No ar, a velocidade que a manete busca = a pedida × isto (o aumento do pulo em movimento; 1 nos outros casos).
+        private float airSpeedScale = 1f;
+
+        // Deslocamento no chão: velocidade (m/s, com a rampa de saída) e direção (graus, vira a rotationSpeed). Fora do chão (ar, rolagem,
+        // água) seguem a velocidade real, para a volta ao chão continuar dela.
+        private float groundSpeed;
+        private float moveYaw;
+
+        // Giro parado em 1ª pessoa: velocidade atual (sobe na rampa de saída, junto com a animação de passo para o lado).
+        private float idleTurnRate;
+
+        // Deslocamento pedido por uma ação (avanço do uppercut, medido no clipe), aplicado no próximo Move junto com o resto.
+        private Vector3 pendingActionMotion;
 
         /// <summary>
         /// Em primeira pessoa o corpo olha para onde a câmera olha (e o Player anda de frente, de ré e de lado); em terceira o corpo vira
@@ -286,12 +306,23 @@ namespace PROCEDURAL_GAME.Player
         /// </summary>
         public void RequestJump() => jumpRequested = true;
 
+        /// <summary>
+        /// Desloca o corpo no plano (m, no mundo) no próximo Move, junto com a gravidade e o resto: uma ação cuja animação avança o corpo
+        /// (o uppercut) leva a cápsula junto, colidindo com o que houver na frente. Nadando é ignorado.
+        /// </summary>
+        public void AddActionMotion(Vector3 delta)
+        {
+            pendingActionMotion += new Vector3(delta.x, 0f, delta.z);
+        }
+
         private void Update()
         {
             UpdateWaterState();
             if (swimming)
             {
+                pendingActionMotion = Vector3.zero;
                 UpdateSwimming();
+                SyncGroundMotion(horizontalVelocity);
                 return;
             }
 
@@ -299,8 +330,10 @@ namespace PROCEDURAL_GAME.Player
             horizontalSpeed = horizontalVelocity.magnitude;
             UpdateVerticalVelocity();
 
+            // Um só Move por frame (o isGrounded do CharacterController vem dele): movimento, gravidade e o avanço da ação juntos.
             Vector3 velocity = horizontalVelocity + Vector3.up * verticalVelocity;
-            controller.Move(velocity * Time.deltaTime);
+            controller.Move(velocity * Time.deltaTime + pendingActionMotion);
+            pendingActionMotion = Vector3.zero;
 
             if (rolling)
             {
@@ -340,25 +373,77 @@ namespace PROCEDURAL_GAME.Player
             // Morrer no meio da rolagem para tudo.
             if (rolling && ActionLocked) rolling = false;
 
-            if (rolling && TryGetRollVelocity(out Vector3 rollVelocity)) return rollVelocity;
+            if (rolling && TryGetRollVelocity(out Vector3 rollVelocity))
+            {
+                SyncGroundMotion(rollVelocity);
+                return rollVelocity;
+            }
 
             // Preso a uma ação ou preparando o pulo parado: o corpo não desliza, mesmo com a manete inclinada.
-            if (ActionLocked || windingUp) return Vector3.zero;
+            if (ActionLocked || windingUp)
+            {
+                groundSpeed = 0f;
+                return Vector3.zero;
+            }
 
-            // No chão a velocidade é a da manete (e vira o embalo se o corpo sair do chão: pulo ou borda).
+            // No chão a velocidade é a da manete, com rampa de saída e direção que vira aos poucos (e vira o embalo se o corpo sair do
+            // chão: pulo ou borda).
             if (!airborne && controller.isGrounded)
             {
-                airVelocity = desired;
-                return desired;
+                Vector3 ground = GroundVelocity(desired);
+                airVelocity = ground;
+                airSpeedScale = 1f;
+                return ground;
             }
 
-            // No ar: o embalo continua; a manete só corrige, com aceleração limitada. Soltar a manete não para o corpo.
+            // No ar: o embalo continua; a manete só corrige, com aceleração limitada (mirando a velocidade aumentada do pulo em movimento).
+            // Soltar a manete não para o corpo.
             if (move.sqrMagnitude > 0.01f && Time.deltaTime > 0f)
             {
-                airVelocity = Vector3.MoveTowards(airVelocity, desired, airAcceleration * Time.deltaTime);
+                airVelocity = Vector3.MoveTowards(airVelocity, desired * airSpeedScale, airAcceleration * Time.deltaTime);
             }
 
+            SyncGroundMotion(airVelocity);
             return airVelocity;
+        }
+
+        /// <summary>
+        /// Deslocamento no chão SINCRONIZADO com a animação:
+        /// (1) rampa de saída: de parado, a velocidade sobe até a de andar em <see cref="startRampSeconds"/> (o tempo em que a animação de
+        /// andar entra), em vez de sair cheia no 1º frame com os pés ainda na pose parada (o corpo deslizava);
+        /// (2) a DIREÇÃO do deslocamento vira a <see cref="rotationSpeed"/>, a mesma do corpo: em 3ª pessoa o corpo anda sempre para onde está
+        /// virado (antes a direção mudava na hora e, numa virada, o corpo andava de lado/de ré com a animação de frente); saindo do parado
+        /// parte da frente do corpo e curva. Em 1ª pessoa (animação em 8 direções) sai direto na direção pedida.
+        /// Parar é na hora (a animação também vai ao idle na hora).
+        /// </summary>
+        private Vector3 GroundVelocity(Vector3 desired)
+        {
+            float target = desired.magnitude;
+            if (target < 0.001f)
+            {
+                groundSpeed = 0f;
+                return Vector3.zero;
+            }
+
+            float dt = Time.deltaTime;
+            float targetYaw = Mathf.Atan2(desired.x, desired.z) * Mathf.Rad2Deg;
+            if (groundSpeed <= StandingSpeed) moveYaw = FaceCamera ? targetYaw : transform.eulerAngles.y;
+            moveYaw = Mathf.MoveTowardsAngle(moveYaw, targetYaw, rotationSpeed * dt);
+
+            float rate = startRampSeconds > 0f ? Mathf.Max(0.1f, walkSpeed) / startRampSeconds : float.PositiveInfinity;
+            groundSpeed = target > groundSpeed ? Mathf.MoveTowards(groundSpeed, target, rate * dt) : target;
+
+            float radians = moveYaw * Mathf.Deg2Rad;
+            return new Vector3(Mathf.Sin(radians), 0f, Mathf.Cos(radians)) * groundSpeed;
+        }
+
+        // Fora do chão (ar, rolagem, água): o deslocamento do chão acompanha a velocidade real, para a volta ao chão partir dela (sem
+        // parar e recomeçar a rampa ao pousar ou ao sair da rolagem).
+        private void SyncGroundMotion(Vector3 velocity)
+        {
+            velocity.y = 0f;
+            groundSpeed = velocity.magnitude;
+            if (groundSpeed > 0.01f) moveYaw = Mathf.Atan2(velocity.x, velocity.z) * Mathf.Rad2Deg;
         }
 
         // ------------------------------------------------------------------------------------------------- natação
@@ -661,8 +746,10 @@ namespace PROCEDURAL_GAME.Player
 
         private void Launch(float height, float jumpGravity)
         {
-            // O embalo do salto: no pulo em movimento, a velocidade de agora (o parado já definiu a dele).
-            if (horizontalSpeed > StandingSpeed) airVelocity = horizontalVelocity;
+            // O embalo do salto: no pulo em movimento, a velocidade de agora × o aumento (vai mais longe); o parado já definiu a dele.
+            bool moving = horizontalSpeed > StandingSpeed;
+            if (moving) airVelocity = horizontalVelocity * movingJumpSpeedBoost;
+            airSpeedScale = moving ? movingJumpSpeedBoost : 1f;
             airborne = true;
             activeGravity = jumpGravity;
             activeJumpVelocity = GetJumpVelocity(height, jumpGravity);
@@ -697,6 +784,7 @@ namespace PROCEDURAL_GAME.Player
             {
                 turningToCamera = false;
                 turnInPlace = 0;
+                idleTurnRate = 0f;
                 speed = rotationSpeed;
             }
             else
@@ -707,11 +795,15 @@ namespace PROCEDURAL_GAME.Player
                 if (!turningToCamera)
                 {
                     turnInPlace = 0;
+                    idleTurnRate = 0f;
                     return;
                 }
 
+                // O giro começa devagar e chega a idleTurnSpeed na rampa de saída: a animação de passo para o lado entra nesse tempo.
                 turnInPlace = difference > 0f ? 1 : -1;
-                speed = idleTurnSpeed;
+                float rate = startRampSeconds > 0f ? idleTurnSpeed / startRampSeconds : float.PositiveInfinity;
+                idleTurnRate = Mathf.MoveTowards(idleTurnRate, idleTurnSpeed, rate * Time.deltaTime);
+                speed = idleTurnRate;
             }
 
             float yaw = Mathf.MoveTowardsAngle(transform.eulerAngles.y, cameraYaw, speed * Time.deltaTime);

@@ -40,12 +40,15 @@ namespace PROCEDURAL_GAME.Enemies
         [Tooltip("Intervalo entre decisões (s). O movimento é por frame; só a decisão é espaçada.")]
         [SerializeField] private float thinkInterval = 0.2f;
 
-        [Header("Velocidades (fração da velocidade natural do clipe de andar)")]
-        [Tooltip("Vagando: arrasta os pés devagar (a animação acompanha).")]
-        [SerializeField, Range(0.2f, 1.5f)] private float wanderSpeedFraction = 0.7f;
+        [Tooltip("Perto do jogador (alcance do ataque + 1,5 m) decide com este intervalo (s): vira e ataca sem esperar.")]
+        [SerializeField] private float closeThinkInterval = 0.08f;
 
-        [Tooltip("Perseguindo andando: 30% acima do passo natural, com a animação acelerada junto (pedido do usuário: andar mais ágil). Ainda mais lento que o andar do jogador.")]
-        [SerializeField, Range(0.5f, 1.8f)] private float chaseSpeedFraction = 1.3f;
+        [Header("Velocidades (fração da velocidade natural do clipe de andar)")]
+        [Tooltip("Vagando: arrasta os pés devagar (a animação acompanha). 0,875 = 25% acima dos 0,7 anteriores (pedido do usuário).")]
+        [SerializeField, Range(0.2f, 1.8f)] private float wanderSpeedFraction = 0.875f;
+
+        [Tooltip("Perseguindo andando, fração do passo natural, com a animação acelerada junto. 1,625 = 25% acima dos 1,3 anteriores (pedido do usuário: andar mais ágil).")]
+        [SerializeField, Range(0.5f, 1.8f)] private float chaseSpeedFraction = 1.625f;
 
         [Header("Grito")]
         [Tooltip("Tempo mínimo entre dois gritos (s).")]
@@ -66,6 +69,9 @@ namespace PROCEDURAL_GAME.Enemies
 
         [Tooltip("Perto do jogador (m) deixa de correr: chega andando para atacar.")]
         [SerializeField] private float runStopDistance = 5f;
+
+        [Tooltip("Longe do jogador (m): corre SEMPRE (sem descanso) até chegar a 'Run Stop Distance'. Dificulta fugir abrindo distância (pedido do usuário).")]
+        [SerializeField] private float alwaysRunDistance = 30f;
 
         [Header("Visão")]
         [Tooltip("Alcance da visão de dia (m). Fixo de propósito: NÃO segue a neblina do jogo, que muda com a opção Raio de visão do menu Desempenho (com gráficos mais baixos o jogador seria visto menos). 38 m ≈ onde a neblina do raio Médio cobre ~75%.")]
@@ -108,14 +114,14 @@ namespace PROCEDURAL_GAME.Enemies
         [SerializeField] private float wanderPointTimeout = 12f;
 
         [Header("Ataque")]
-        [Tooltip("Distância horizontal (m) a partir da qual ataca (o avanço do golpe fecha o resto).")]
-        [SerializeField] private float attackRange = 2.4f;
+        [Tooltip("Distância horizontal MÁXIMA (m) para atacar. A distância usada é a menor entre esta e a de alcance da mão medida no clipe (Zombie.AttackStartDistance): ela se aproxima até a mão alcançar o jogador.")]
+        [SerializeField] private float attackRange = 2.8f;
 
-        [Tooltip("Só ataca com o jogador dentro deste ângulo à frente (graus).")]
-        [SerializeField] private float attackHalfAngle = 35f;
+        [Tooltip("Só ataca com o jogador dentro deste ângulo à frente (graus). Durante o golpe ela continua virando para ele.")]
+        [SerializeField] private float attackHalfAngle = 50f;
 
-        [Tooltip("Espera depois de um ataque antes do próximo (s).")]
-        [SerializeField] private float attackCooldown = 0.8f;
+        [Tooltip("Espera depois de um ataque antes do próximo (s): o jogador acertado tem tempo de se recuperar e reagir (antes 0,8 s o prendia).")]
+        [SerializeField] private float attackCooldown = 1.4f;
 
         [Header("Desvio")]
         [Tooltip("Distância à frente testada para escolher a direção (m).")]
@@ -125,8 +131,6 @@ namespace PROCEDURAL_GAME.Enemies
         [SerializeField, Range(0.05f, 0.9f)] private float stuckFraction = 0.3f;
 
         [SerializeField] private float stuckWindow = 1.5f;
-
-        private static NightVignette night;
 
         private readonly RaycastHit[] sightHits = new RaycastHit[16];
 
@@ -148,6 +152,8 @@ namespace PROCEDURAL_GAME.Enemies
         private float runTimer;
         private float runRestTimer;
         private bool burstAfterScream;
+        private bool longRun;
+        private bool closeToPlayer;
 
         private int steerSide = 1;
         private Vector3 stuckFrom;
@@ -182,12 +188,7 @@ namespace PROCEDURAL_GAME.Enemies
         private void Start()
         {
             home = transform.position;
-
-            // Sorteio próprio por zumbi (posição de origem): vagar não depende da ordem dos outros sorteios do jogo.
-            Random.State saved = Random.state;
-            Random.InitState(Mathf.RoundToInt(home.x * 73.1f + home.z * 19.7f));
-            randomState = Random.state;
-            Random.state = saved;
+            InitRandom();
 
             GameObject tagged = GameObject.FindGameObjectWithTag("Player");
             if (tagged != null)
@@ -198,10 +199,43 @@ namespace PROCEDURAL_GAME.Enemies
                 playerLamp = tagged.GetComponentInChildren<HeadLamp>();
             }
 
-            if (night == null) night = FindObjectOfType<NightVignette>();
 
             PickWanderPoint();
             stuckFrom = transform.position;
+        }
+
+        // Sorteio próprio por zumbi (posição de origem): vagar não depende da ordem dos outros sorteios do jogo.
+        private void InitRandom()
+        {
+            Random.State saved = Random.state;
+            Random.InitState(Mathf.RoundToInt(home.x * 73.1f + home.z * 19.7f));
+            randomState = Random.state;
+            Random.state = saved;
+        }
+
+        /// <summary>
+        /// Volta ao começo, vagando em volta de <paramref name="origin"/> (usado pelo EnemySpawner ao reaproveitar a zumbi em outro lugar).
+        /// </summary>
+        public void ResetBrain(Vector3 origin)
+        {
+            home = origin;
+            InitRandom();
+
+            Current = Mode.Wandering;
+            lostTimer = 0f;
+            searchTimer = 0f;
+            attackTimer = 0f;
+            screamTimer = 0f;
+            runTimer = 0f;
+            runRestTimer = 0f;
+            longRun = false;
+            burstAfterScream = false;
+            detourTimer = 0f;
+            stuckTimer = 0f;
+            stuckFrom = origin;
+            thinkTimer = Random.value * thinkInterval;
+
+            PickWanderPoint();
         }
 
         private void Update()
@@ -227,9 +261,10 @@ namespace PROCEDURAL_GAME.Enemies
             thinkTimer -= dt;
             if (thinkTimer > 0f) return;
 
-            float elapsed = thinkInterval - thinkTimer;
-            thinkTimer += thinkInterval;
-            Think(Mathf.Max(elapsed, thinkInterval));
+            float interval = closeToPlayer ? closeThinkInterval : thinkInterval;
+            float elapsed = interval - thinkTimer;
+            thinkTimer = Mathf.Max(thinkTimer + interval, 0f);
+            Think(Mathf.Max(elapsed, interval));
         }
 
         // ---------------------------------------------------------------------------------------------------------------
@@ -238,9 +273,16 @@ namespace PROCEDURAL_GAME.Enemies
 
         private void Think(float dt)
         {
-            if (zombie.Current == Zombie.State.Dead || zombie.Current == Zombie.State.Devouring)
+            if (zombie.Current == Zombie.State.Dead)
             {
-                DebugText = zombie.Current == Zombie.State.Dead ? "Morta" : "Devorando";
+                DebugText = "Morta";
+                return;
+            }
+
+            // Matou o jogador: o corpo vai até ele e devora sozinho; o cérebro não decide mais nada.
+            if (zombie.IsFeeding)
+            {
+                DebugText = zombie.Current == Zombie.State.Devouring ? "Devorando" : "Indo devorar";
                 return;
             }
 
@@ -248,18 +290,22 @@ namespace PROCEDURAL_GAME.Enemies
             if (zombie.Current != Zombie.State.Walking)
             {
                 if (zombie.WasHit) BecomeAlert();
-                DebugText = zombie.Current == Zombie.State.Attacking ? "Atacando" : zombie.Current == Zombie.State.Screaming ? "Gritando" : "Acertada";
+                DebugText = StateName(zombie.Current);
                 return;
             }
+
+            // Ataque interrompido (o jogador escapou do alcance): pode atacar de novo assim que alcançá-lo.
+            if (zombie.ConsumeAttackCancelled()) attackTimer = Mathf.Min(attackTimer, 0.3f);
 
             // Acabou de gritar: sai correndo.
             if (burstAfterScream)
             {
                 burstAfterScream = false;
-                if (zombie.CanRun) runTimer = runBurstSeconds;
+                if (zombie.CanRun) StartBurst();
             }
 
             bool playerAlive = player != null && (playerStats == null || !playerStats.IsDead);
+            closeToPlayer = playerAlive && Flat(player.position - transform.position).magnitude <= attackRange + 1.5f;
             string sense = playerAlive ? Perceive() : null;
 
             bool alertedByHit = zombie.WasHit;
@@ -338,7 +384,7 @@ namespace PROCEDURAL_GAME.Enemies
                 }
             }
 
-            string running = runTimer > 0f && Current == Mode.Chasing ? " correndo" : string.Empty;
+            string running = (runTimer > 0f || longRun) && Current == Mode.Chasing ? " correndo" : string.Empty;
             DebugText = $"{ModeName(Current)}{running}{(sense != null ? $" ({sense})" : string.Empty)}  {(player != null ? Flat(player.position - position).magnitude : 0f):0} m  vel {zombie.CurrentSpeed:0.0}";
         }
 
@@ -364,25 +410,55 @@ namespace PROCEDURAL_GAME.Enemies
             return true;
         }
 
-        // Corre na arrancada em curso (menos perto do jogador) ou começa outra se ele se afastou e o descanso acabou.
+        // Longe (≥ alwaysRunDistance): corre sem parar até chegar perto. Senão: corre na arrancada em curso (menos perto do jogador) ou
+        // começa outra se ele se afastou e o descanso acabou.
         private bool ShouldRun(float distance)
         {
-            if (!zombie.CanRun || lostTimer > 0f) return false;
+            if (!zombie.CanRun || lostTimer > 0f)
+            {
+                longRun = false;
+                return false;
+            }
+
+            if (!longRun && distance >= alwaysRunDistance)
+            {
+                longRun = true;
+                if (runTimer <= 0f) zombie.ChooseNextRunVariant();
+            }
+
+            if (longRun)
+            {
+                if (distance > runStopDistance) return true;
+
+                longRun = false;
+                runTimer = 0f;
+                runRestTimer = runRestSeconds;
+                return false;
+            }
 
             if (runTimer > 0f) return distance > runStopDistance;
 
             if (runRestTimer <= 0f && distance > runStartDistance)
             {
-                runTimer = runBurstSeconds;
+                StartBurst();
                 return true;
             }
 
             return false;
         }
 
+        // Nova arrancada: alterna a corrida (Zombie Running / Running Crawl), escolhida ainda andando para a troca não aparecer.
+        private void StartBurst()
+        {
+            runTimer = runBurstSeconds;
+            zombie.ChooseNextRunVariant();
+        }
+
         private bool TryAttack(float distance)
         {
-            if (attackTimer > 0f || distance > attackRange) return false;
+            // Só ataca de onde a mão ALCANÇA o jogador (medido no clipe; antes atacava a 2,8 m fixos e o 1º golpe errava): mais longe, continua
+            // se aproximando. attackRange é só o teto.
+            if (attackTimer > 0f || distance > Mathf.Min(attackRange, zombie.AttackStartDistance)) return false;
 
             Vector3 toPlayer = Flat(player.position - transform.position);
             if (Vector3.Angle(transform.forward, toPlayer) > attackHalfAngle)
@@ -444,7 +520,7 @@ namespace PROCEDURAL_GAME.Enemies
                 if (moving && distance <= hearWalkingDistance) return "ouviu";
             }
 
-            float nightAmount = night != null ? night.NightAmount : 0f;
+            float nightAmount = NightLevel.Amount;
             bool lampOn = playerLamp != null && playerLamp.isActiveAndEnabled && playerLamp.IsOn;
 
             float sight = sightDistance;
@@ -571,6 +647,14 @@ namespace PROCEDURAL_GAME.Enemies
         // Presa (andou bem menos do que devia): contorna pelo lado de agora por um tempo, depois volta a buscar o caminho direto.
         private void UpdateStuck(float speed, float dt)
         {
+            // Virando no lugar ela não anda de propósito: não é estar presa.
+            if (zombie.IsTurningInPlace)
+            {
+                stuckFrom = transform.position;
+                stuckTimer = 0f;
+                return;
+            }
+
             stuckTimer += dt;
             if (stuckTimer < stuckWindow) return;
 
@@ -592,6 +676,19 @@ namespace PROCEDURAL_GAME.Enemies
         {
             v.y = 0f;
             return v;
+        }
+
+        private static string StateName(Zombie.State state)
+        {
+            switch (state)
+            {
+                case Zombie.State.Attacking: return "Atacando";
+                case Zombie.State.Screaming: return "Gritando";
+                case Zombie.State.KnockedDown: return "Caída (levantando)";
+                case Zombie.State.FakeDead: return "Caída (vai levantar)";
+                case Zombie.State.Reviving: return "Levantando de novo";
+                default: return "Acertada";
+            }
         }
 
         private static string ModeName(Mode mode)

@@ -71,12 +71,15 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   animator: {fileID: 6025270583421597486}
-  turnSpeed: 120
-  naturalWalkSpeed: 3.117535
-  naturalRunSpeed: 5.1217055
+  turnSpeed: 200
+  turnInPlaceSpeed: 190
+  maxTurnAnimationRate: 2.2
+  naturalWalkSpeed: 3.2952547
+  naturalRunSpeed: 6.277062
+  naturalRunSpeedAlt: 4.585277
   runSpeedMultiplier: 1.5
-  maxRunSpeed: 9.5
-  walkAnimationRange: {x: 0.45, y: 1.8}
+  maxRunSpeed: 8
+  walkAnimationRange: {x: 0.45, y: 2}
   gaitBlendSeconds: 0.35
   speedSmoothing: 0.25
   stepHeight: 0.6
@@ -84,8 +87,94 @@ MonoBehaviour:
     serializedVersion: 2
     m_Bits: 4294967295
   waterMargin: 1.5
-  attackStopDistance: 1.3
-  attackSeconds: 3.5000002
+  attackStopDistance: 1.15
+  attackAbortDistance: 3.4
+  attackTailAbortDistance: 1.9
+  attackReachPoint: {x: -0.49021915, y: 1.7102321}
+  attackReachMargin: 0.5
+  attackLungeSpeed: 2.5
+  maxHealth: 4.5
+  staggerCooldown: 0.35
+  maxConsecutiveStaggers: 3
+  staggerArmorSeconds: 2.5
+  staggerChainReset: 2
+  knockbackDistance: 1.6
+  knockbackSeconds: 0.3
+  smallKnockbackFraction: 0.35
+  swipeDamage: 0.2
+  maxHitsPerAttack: 1
+  swipeRadius: 0.6
+  attackSwipes:
+  - start: 0.225
+    end: 0.275
+    rightHand: 0
+  - start: 0.28333333
+    end: 0.35833332
+    rightHand: 1
+  - start: 0.33333334
+    end: 0.375
+    rightHand: 0
+  - start: 0.43333334
+    end: 0.45833334
+    rightHand: 0
+  attackClipSeconds: 2.5555556
+  feedDistance: 1.3
+  feedApproachSpeed: 0.8
+  feedTimeout: 6
+  groundMaxSink: 0.05
+  groundTargetSink: 0.02
+  groundMaxDrop: 0.4
+  contactClearances:
+  - 0
+  - 0
+  - 0.17212069
+  - 0.17231333
+  - 0.013187289
+  - 0.012159228
+  - 0.06518179
+  - 0.050142944
+  - 0
+  - 0
+  - 0.17313603
+  - 0.15476741
+  - 0.119965196
+  groundLiftRange: {x: 0.25, y: 0.9}
+  groundTiltMaxAngle: 40
+  groundProbeDistance: 1.2
+  groundFitSpeed: 10
+  naturalTurnRate: 86.77663
+  turnInPlaceStartAngle: 25
+  turnWhileMovingMaxAngle: 75
+  turnInPlaceStopAngle: 5
+  alternateKnockdown: 1
+  knockdownSeconds: 3.3466668
+  knockdownPushFraction: 0
+  knockdownFallSeconds: 1.7800001
+  poseHandoffs:
+  - from: KnockDown
+    to: GetUp
+    yaw: 131.00006
+  - from: Death
+    to: Revive
+    yaw: 43.499977
+  - from: DeadKnock
+    to: Revive
+    yaw: -61.600037
+  - from: DeadGetUp
+    to: Revive
+    yaw: 176.00012
+  - from: GetUp
+    to: Walk
+    yaw: 26.513346
+  - from: Revive
+    to: Walk
+    yaw: 21.783178
+  hasExtraLife: 0
+  fakeDeathSeconds: {x: 2.5, y: 4.5}
+  reviveHealthFraction: 0.6
+  reviveSeconds: 3.1000001
+  deathSeconds: 2.966667
+  attackSeconds: 1.5712963
   hitSeconds: 1.6666667
   screamSeconds: 2.8000002
 --- !u!114 &7646858148625423029
@@ -101,14 +190,16 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: 
   thinkInterval: 0.2
-  wanderSpeedFraction: 0.7
-  chaseSpeedFraction: 1.3
+  closeThinkInterval: 0.08
+  wanderSpeedFraction: 0.875
+  chaseSpeedFraction: 1.625
   screamCooldown: 25
   screamMinDistance: 5
   runBurstSeconds: 5
   runRestSeconds: 8
   runStartDistance: 12
   runStopDistance: 5
+  alwaysRunDistance: 30
   sightDistance: 38
   sightHalfAngle: 65
   darkSightFactor: 0.45
@@ -121,9 +212,9 @@ MonoBehaviour:
   searchSeconds: 15
   wanderRadius: 18
   wanderPointTimeout: 12
-  attackRange: 2.4
-  attackHalfAngle: 35
-  attackCooldown: 0.8
+  attackRange: 2.8
+  attackHalfAngle: 50
+  attackCooldown: 1.4
   lookAhead: 3
   stuckFraction: 0.3
   stuckWindow: 1.5

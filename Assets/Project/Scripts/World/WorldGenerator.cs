@@ -246,8 +246,11 @@ namespace PROCEDURAL_GAME.World
             // Neblina e plano de corte da câmera acompanham a distância de visão.
             if (GetComponent<ViewDistanceController>() == null) gameObject.AddComponent<ViewDistanceController>();
 
-            // À noite, laterais da tela escurecidas (foco no centro, onde fica a lanterna).
-            if (GetComponent<NightVignette>() == null) gameObject.AddComponent<NightVignette>();
+            // Zumbis pelo mundo (vagas por célula, determinísticas pela seed), só em bioma com inimigos.
+            if (biome.enemies != null && biome.enemies.Length > 0 && GetComponent<Enemies.EnemySpawner>() == null)
+            {
+                gameObject.AddComponent<Enemies.EnemySpawner>();
+            }
         }
 
         // Passa ao shader as texturas de chão do bioma (uma por camada/zona) e, se houver, os mapas de normal. Sem textura:

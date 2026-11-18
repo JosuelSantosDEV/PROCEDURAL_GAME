@@ -96,6 +96,22 @@ namespace PROCEDURAL_GAME.CameraControl
         [Tooltip("Camadas que empurram a câmera para perto do Player.")]
         [SerializeField] private LayerMask collisionMask = ~0;
 
+        [Header("Morte por inimigo (câmera sobe enquanto o corpo é devorado)")]
+        [Tooltip("Tempo (s) da subida da câmera, do ponto de vista normal ao alto.")]
+        [SerializeField, Min(0.5f)] private float deathCraneSeconds = 8f;
+
+        [Tooltip("Inclinação final (graus para baixo): quase de cima.")]
+        [SerializeField, Range(10f, 89f)] private float deathCranePitch = 62f;
+
+        [Tooltip("Quanto o ponto que a câmera orbita sobe (m) até o fim da subida.")]
+        [SerializeField, Min(0f)] private float deathCraneRise = 4f;
+
+        [Tooltip("Distância final = distância normal × isto.")]
+        [SerializeField, Min(1f)] private float deathCraneDistanceScale = 1.5f;
+
+        [Tooltip("Giro lento em volta do corpo (graus/s), que cresce junto com a subida.")]
+        [SerializeField] private float deathCraneOrbitSpeed = 6f;
+
         private readonly RaycastHit[] hitBuffer = new RaycastHit[HitBufferSize];
         private readonly Collider[] overlapBuffer = new Collider[HitBufferSize];
 
@@ -116,6 +132,15 @@ namespace PROCEDURAL_GAME.CameraControl
         private float pitch;
         private float headFollow;
         private float headFollowUntil;
+
+        // Subida da câmera na morte por inimigo: progresso, ponto de partida e o quadril do corpo caído (centro da cena).
+        private PlayerActions playerActions;
+        private Transform corpseHips;
+        private bool craning;
+        private float craneTime;
+        private float craneStartPitch;
+        private float craneStartDistance;
+        private float craneProgress;
 
         public CameraMode Mode => mode;
 
@@ -167,6 +192,7 @@ namespace PROCEDURAL_GAME.CameraControl
             bodyVisibility = target.GetComponent<PlayerBodyVisibility>();
             playerMovement = target.GetComponent<PlayerMovement>();
             playerStats = target.GetComponent<PlayerStats>();
+            playerActions = target.GetComponent<PlayerActions>();
             playerCamera = GetComponent<Camera>();
             defaultNearClip = playerCamera.nearClipPlane;
 
@@ -187,10 +213,43 @@ namespace PROCEDURAL_GAME.CameraControl
         }
 
         // Em primeira pessoa a câmera ficaria no ar enquanto o corpo cai, sem a cabeça: a morte é vista de fora.
+        // Morto por um inimigo: a câmera sobe aos poucos, olhando cada vez mais de cima, enquanto ele devora o corpo; o jogador não a controla mais.
         private void OnPlayerDied()
         {
             playerDead = true;
             SetMode(CameraMode.ThirdPerson);
+
+            if (playerActions == null || playerActions.Killer == null) return;
+
+            craning = true;
+            craneTime = 0f;
+            craneProgress = 0f;
+            craneStartPitch = pitch;
+            craneStartDistance = thirdPersonDistance;
+
+            Animator bodyAnimator = target.GetComponentInChildren<Animator>();
+            corpseHips = bodyAnimator != null && bodyAnimator.isHuman ? bodyAnimator.GetBoneTransform(HumanBodyBones.Hips) : null;
+        }
+
+        private void UpdateCrane()
+        {
+            craneTime += Time.deltaTime;
+            craneProgress = Mathf.SmoothStep(0f, 1f, craneTime / deathCraneSeconds);
+
+            pitch = Mathf.Lerp(craneStartPitch, deathCranePitch, craneProgress);
+            yaw += deathCraneOrbitSpeed * craneProgress * Time.deltaTime;
+            thirdPersonDistance = Mathf.Lerp(craneStartDistance, craneStartDistance * deathCraneDistanceScale, craneProgress);
+        }
+
+        // Ponto que a câmera orbita em 3ª pessoa: acima do Player; na subida da morte, passa ao quadril do corpo caído e sobe.
+        private Vector3 GetThirdPersonPivot()
+        {
+            Vector3 pivot = target.position + Vector3.up * pivotHeight;
+            if (!craning) return pivot;
+
+            Vector3 corpse = corpseHips != null ? corpseHips.position : target.position;
+            Vector3 raised = corpse + Vector3.up * (pivotHeight * 0.5f + deathCraneRise * craneProgress);
+            return Vector3.Lerp(pivot, raised, craneProgress);
         }
 
         private void Update()
@@ -211,7 +270,8 @@ namespace PROCEDURAL_GAME.CameraControl
         // então a câmera não "treme" ao tentar seguir uma posição antiga.
         private void LateUpdate()
         {
-            ApplyLookInput();
+            if (craning) UpdateCrane();
+            else ApplyLookInput();
 
             Quaternion rotation = Quaternion.Euler(pitch, yaw, 0f);
 
@@ -249,7 +309,7 @@ namespace PROCEDURAL_GAME.CameraControl
             }
             else
             {
-                Vector3 pivot = target.position + Vector3.up * pivotHeight;
+                Vector3 pivot = GetThirdPersonPivot();
                 Vector3 backwards = rotation * Vector3.back;
                 float distance = UpdateThirdPersonDistance(pivot, backwards);
                 Vector3 position = KeepOutsideBody(pivot + backwards * distance, rotation);

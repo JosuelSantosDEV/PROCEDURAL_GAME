@@ -275,6 +275,7 @@ namespace PROCEDURAL_GAME.DevTools
             if (stats == null) return;
 
             DEV_CreateToggle(content, "SEDE E FOME CONTANDO", !PlayerStats.DEV_NeedsPaused, 0f, 80f, 34, on => PlayerStats.DEV_NeedsPaused = !on);
+            DEV_CreateToggle(content, "VIDA E ENERGIA INFINITAS", PlayerStats.DEV_Infinite, 0f, 80f, 34, on => PlayerStats.DEV_Infinite = on);
 
             RectTransform row = UiKit.CreateRect(content, "Survival");
             UiKit.AddHorizontalLayout(row.gameObject, 12f, TextAnchor.MiddleCenter);
@@ -282,7 +283,13 @@ namespace PROCEDURAL_GAME.DevTools
 
             UiKit.CreateButton(row, "Drink", "BEBER", new Vector2(240f, 80f), 30, stats.Drink);
             UiKit.CreateButton(row, "Eat", "COMER", new Vector2(240f, 80f), 30, stats.Eat);
-            UiKit.CreateButton(row, "Hit", "ATAQUE -25%", new Vector2(280f, 80f), 30, () => stats.TakeDamage(0.25f));
+            // Golpe recebido de verdade (com a reação curta), como o de um inimigo.
+            PlayerActions actions = stats.GetComponent<PlayerActions>();
+            UiKit.CreateButton(row, "Hit", "ATAQUE -25%", new Vector2(280f, 80f), 30, () =>
+            {
+                if (actions != null) actions.ReceiveHit(0.25f);
+                else stats.TakeDamage(0.25f);
+            });
         }
 
         // Zumbi: cria o primeiro inimigo do bioma na frente do jogador (perto, ou longe para testar a percepção) e testa cada reação.
@@ -306,6 +313,9 @@ namespace PROCEDURAL_GAME.DevTools
             UiKit.CreateButton(rowA, "SpawnFar", "CRIAR A 40 M", new Vector2(300f, 80f), 30, () => DEV_SpawnZombie(40f));
             UiKit.CreateButton(rowA, "Remove", "REMOVER", new Vector2(260f, 80f), 30, DEV_RemoveZombie);
 
+            // Zumbis pelo mundo (EnemySpawner): desligar tira as vivas de cena e para de criar (as vagas voltam ao religar).
+            DEV_CreateToggle(content, "ZUMBIS SURGINDO PELO MUNDO", !EnemySpawner.DEV_SpawningOff, 0f, 80f, 34, on => EnemySpawner.DEV_SpawningOff = !on);
+
             DEV_CreateToggle(content, "IA DO ZUMBI LIGADA", DEV_zombieAiOn, 0f, 80f, 34, on =>
             {
                 DEV_zombieAiOn = on;
@@ -326,11 +336,31 @@ namespace PROCEDURAL_GAME.DevTools
             UiKit.AddHorizontalLayout(rowC.gameObject, 12f, TextAnchor.MiddleCenter);
             UiKit.SetLayout(rowC.gameObject, preferredHeight: 80f);
             UiKit.CreateButton(rowC, "Scream", "GRITAR", new Vector2(215f, 80f), 30, () => DEV_ZombieAction(z => z.Scream()));
+            UiKit.CreateButton(rowC, "Knockdown", "QUEDA", new Vector2(215f, 80f), 30, () => DEV_ZombieAction(z =>
+            {
+                GameObject player = GameObject.FindGameObjectWithTag("Player");
+                z.TakeKnockdown(player != null ? player.transform.position : z.transform.position + z.transform.forward);
+            }));
+            UiKit.CreateButton(rowC, "ExtraLife", "VIDA EXTRA", new Vector2(240f, 80f), 30, () => DEV_ZombieAction(z => z.SetExtraLife(true)));
         }
 
         // Estado do zumbi de teste no topo da tela (Vagando / Perseguindo (viu) / ...), para conferir a percepção em jogo.
+        private static EnemySpawner DEV_spawner;
+
         private void OnGUI()
         {
+            if (DEV_spawner == null && Time.frameCount % 60 == 0) DEV_spawner = FindObjectOfType<EnemySpawner>();
+            if (DEV_spawner != null && DEV_spawner.isActiveAndEnabled)
+            {
+                if (DEV_zombieLabelStyle == null)
+                {
+                    DEV_zombieLabelStyle = new GUIStyle(GUI.skin.label) { fontSize = Mathf.RoundToInt(Screen.height * 0.03f), alignment = TextAnchor.UpperCenter };
+                    DEV_zombieLabelStyle.normal.textColor = new Color(1f, 0.55f, 0.45f);
+                }
+
+                GUI.Label(new Rect(0f, Screen.height * 0.07f, Screen.width, Screen.height * 0.06f), $"Zumbis ativas: {DEV_spawner.LivingCount}", DEV_zombieLabelStyle);
+            }
+
             if (DEV_testZombie == null) return;
 
             ZombieBrain brain = DEV_testZombie.GetComponent<ZombieBrain>();
@@ -343,6 +373,8 @@ namespace PROCEDURAL_GAME.DevTools
                 DEV_zombieLabelStyle.normal.textColor = new Color(1f, 0.55f, 0.45f);
             }
 
+            // Animação tocando agora (estado do Animator): confere qual levantar/queda está na tela.
+            text += $"  vida {DEV_testZombie.HealthFraction * 100f:0}%  anim {DEV_testZombie.DEV_AnimatorState}{(DEV_testZombie.HasExtraLife ? "  [vida extra]" : string.Empty)}";
             GUI.Label(new Rect(0f, Screen.height * 0.02f, Screen.width, Screen.height * 0.06f), "Zumbi: " + text, DEV_zombieLabelStyle);
         }
 
