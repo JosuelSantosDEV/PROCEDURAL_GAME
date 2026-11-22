@@ -87,15 +87,37 @@ namespace PROCEDURAL_GAME.Enemies
         private static readonly int RunVariantId = Animator.StringToHash("RunVariant");
         private static readonly int TurnId = Animator.StringToHash("Turn");
         private static readonly int TurnRateId = Animator.StringToHash("TurnRate");
+        private static readonly int MovingId = Animator.StringToHash("Moving");
+        private static readonly int IdleStateHash = Animator.StringToHash("Idle");
         private static readonly int KnockDownId = Animator.StringToHash("KnockDown");
         private static readonly int ReviveId = Animator.StringToHash("Revive");
         private static readonly int StopAttackId = Animator.StringToHash("StopAttack");
         private static readonly int DieDownId = Animator.StringToHash("DieDown");
+        private static readonly int SettleId = Animator.StringToHash("Settle");
         private static readonly int AttackStateHash = Animator.StringToHash("Attack");
 
         // Estados de levantar do chão (EnemyBuilder: a passagem do chão para eles é sempre corte seco, com o corpo realinhado).
         private static readonly int GetUpStateHash = Animator.StringToHash("GetUp");
         private static readonly int ReviveStateHash = Animator.StringToHash("Revive");
+        private static readonly int WalkStateHash = Animator.StringToHash("Walk");
+        private static readonly int TurnLeftStateHash = Animator.StringToHash("TurnLeft");
+        private static readonly int TurnRightStateHash = Animator.StringToHash("TurnRight");
+        private static readonly int HitStateHash = Animator.StringToHash("Hit");
+        private static readonly int ScreamStateHash = Animator.StringToHash("Scream");
+        private static readonly int KnockDownStateHash = Animator.StringToHash("KnockDown");
+        private static readonly int DeathStateHash = Animator.StringToHash("Death");
+        private static readonly int DeadKnockStateHash = Animator.StringToHash("DeadKnock");
+        private static readonly int DeadGetUpStateHash = Animator.StringToHash("DeadGetUp");
+        private static readonly int DeadReviveStateHash = Animator.StringToHash("DeadRevive");
+        private static readonly int KneelStateHash = Animator.StringToHash("KneelToDevour");
+        private static readonly int DevourStateHash = Animator.StringToHash("Devour");
+
+        // Vigia do Animator (ver WatchAnimator): tempo que o Animator pode ficar num estado que não combina com o do corpo antes de ser
+        // corrigido; quanto depois do fim um clipe de ação sem loop pode ficar parado no último quadro; quanto o corpo espera, além do
+        // relógio, o Animator terminar de levantar.
+        private const float AnimatorMismatchGrace = 0.6f;
+        private const float StuckAtEndSeconds = 0.3f;
+        private const float DownHoldMaxSeconds = 1.5f;
 
         // Maior deslocamento (m) aceito no realinhamento de uma passagem entre poses: acima disso a medida está errada (não mexe).
         private const float MaxHandoffShift = 4f;
@@ -293,6 +315,9 @@ namespace PROCEDURAL_GAME.Enemies
         [Tooltip("Esta zumbi tem uma vida extra (o EnemySpawner sorteia por vaga; a ferramenta DEV liga).")]
         [SerializeField] private bool hasExtraLife = false;
 
+        [Tooltip("Caída com vida extra: tempo (s) em que o corpo se acomoda na pose final da morte antes de levantar (gravado pelo menu; 0 = sem acomodação).")]
+        [SerializeField, Min(0f)] private float settleSeconds = 0f;
+
         [Tooltip("Tempo (s) caída, depois do fim da animação de morte, antes de se levantar (sorteado entre x e y).")]
         [SerializeField] private Vector2 fakeDeathSeconds = new Vector2(2.5f, 4.5f);
 
@@ -400,6 +425,10 @@ namespace PROCEDURAL_GAME.Enemies
         private float poseYaw;
         private bool hasDieDown;
 
+        // Acomodação na pose final da morte (vida extra com ela caída): o controller tem o gatilho e ele já foi pedido nesta morte.
+        private bool hasSettle;
+        private bool settleRequested;
+
         // Centro do corpo na tela no fim do frame anterior (média dos ossos de contato, mundo) e o frame em que foi medido: no corte seco
         // entre poses, a pose nova é levada até ele (sem o "teleporte" do corpo).
         private Vector3 lastBodyCentroid;
@@ -409,6 +438,19 @@ namespace PROCEDURAL_GAME.Enemies
         // antiga estava; poseShift (mundo, horizontal) desloca o modelo para isso e, no fim do fade, passa para o objeto.
         private bool pinning;
         private bool pinHasCentroid;
+
+        // Vigia do Animator: estado do corpo observado, há quanto tempo o Animator não combina com ele, se o Animator já chegou ao estado
+        // certo, quanto o corpo já esperou o levantar terminar, e se os gatilhos velhos já foram limpos andando.
+        private State watchedState;
+        private float mismatchTime;
+        private bool sawActiveState;
+        private float downHoldTime;
+        private bool triggersCleared;
+        private int[] triggerHashes = Array.Empty<int>();
+
+        // Parada (Zombie Idle): o controller tem o parâmetro "Moving" e o estado "Idle". Sem eles, parada = pose do andar congelada.
+        private bool hasMoving;
+        private int restStateHash = WalkStateHash;
         private Vector3 pinCentroid;
         private Vector3 poseShift;
 
@@ -489,6 +531,21 @@ namespace PROCEDURAL_GAME.Enemies
                 modelBasePosition = model.localPosition;
                 visibilityRenderer = animator.GetComponentInChildren<SkinnedMeshRenderer>();
                 hasDieDown = HasParameter(animator, DieDownId);
+                hasSettle = HasParameter(animator, SettleId);
+                hasMoving = HasParameter(animator, MovingId);
+                if (hasMoving && animator.HasState(0, IdleStateHash)) restStateHash = IdleStateHash;
+
+                // Gatilhos que existem no controller (para limpar só esses, sem avisos de parâmetro inexistente).
+                if (animator.runtimeAnimatorController != null)
+                {
+                    var triggers = new System.Collections.Generic.List<int>();
+                    foreach (AnimatorControllerParameter parameter in animator.parameters)
+                    {
+                        if (parameter.type == AnimatorControllerParameterType.Trigger) triggers.Add(parameter.nameHash);
+                    }
+
+                    triggerHashes = triggers.ToArray();
+                }
             }
 
             handoffFrom = new int[poseHandoffs.Length];
@@ -533,6 +590,7 @@ namespace PROCEDURAL_GAME.Enemies
         // Depois do Animator: as mãos já estão na pose deste frame.
         private void LateUpdate()
         {
+            WatchAnimator(Time.deltaTime);
             UpdatePoseHandoff();
             FitToGround(Time.deltaTime);
             UpdatePin();
@@ -566,6 +624,9 @@ namespace PROCEDURAL_GAME.Enemies
                     // Do chão para um levantar: além do giro, a POSIÇÃO do corpo fica presa durante o fade (as duas poses deitadas ficam em
                     // lugares diferentes em relação à origem do objeto; sem isso o corpo escorregaria pelo chão).
                     if (next == GetUpStateHash || next == ReviveStateHash) StartPin();
+
+                    // Acomodação da caída na pose final da morte: o corpo também fica preso no lugar (só muda a pose).
+                    else if (next == DeathStateHash && (current == DeadKnockStateHash || current == DeadGetUpStateHash)) StartPin();
                 }
 
                 // A pose antiga (virada fadeYaw a mais no espaço do modelo) ainda pesa (1 - w): o modelo compensa essa parte.
@@ -1024,6 +1085,253 @@ namespace PROCEDURAL_GAME.Enemies
         // No chão por uma queda ou levantando (de uma queda ou da vida extra).
         private bool IsDown => Current == State.KnockedDown || Current == State.Reviving;
 
+        /// <summary>
+        /// "Morta" caída com vida extra: assim que o Animator assenta numa pose caída (fim da queda ou começo do levantar), pede a
+        /// acomodação lenta na pose final da morte; a vida extra levanta de lá (a passagem mais parecida). Morte de verdade fica como está.
+        /// </summary>
+        private void UpdateSettle()
+        {
+            if (Current != State.FakeDead || !hasSettle || settleRequested || animator == null || animator.IsInTransition(0)) return;
+
+            int current = animator.GetCurrentAnimatorStateInfo(0).shortNameHash;
+            if (current != DeadKnockStateHash && current != DeadGetUpStateHash) return;
+
+            animator.SetTrigger(SettleId);
+            settleRequested = true;
+        }
+
+        // ---------------------------------------------------------------------------------------------------------------
+        // Vigia do Animator: o corpo (este componente) decide os estados por relógio e o Animator por gatilhos e tempos de saída. Em casos
+        // raros os dois se separavam (gatilho pedido num momento em que nenhuma transição o aceita e que fica "pendurado"; saída por tempo
+        // perdida; golpe fatal antes de a queda começar no Animator) e a zumbi congelava numa pose (deitada ou de pé) até outro gatilho
+        // mexer no Animator. O vigia confere a cada frame e corrige: nunca fica travada.
+        // ---------------------------------------------------------------------------------------------------------------
+
+        private static bool IsWalkLike(int hash) =>
+            hash == WalkStateHash || hash == IdleStateHash || hash == TurnLeftStateHash || hash == TurnRightStateHash;
+
+        private static bool IsDeadPose(int hash) =>
+            hash == DeathStateHash || hash == DeadKnockStateHash || hash == DeadGetUpStateHash || hash == DeadReviveStateHash;
+
+        // Clipes de ação sem loop que sempre saem sozinhos para outro estado: parados no último quadro = saída perdida.
+        private static bool IsOneShot(int hash) =>
+            hash == AttackStateHash || hash == HitStateHash || hash == ScreamStateHash || hash == KnockDownStateHash || hash == GetUpStateHash ||
+            hash == ReviveStateHash || hash == KneelStateHash;
+
+        // Estados do Animator que correspondem ao estado do corpo.
+        private bool IsActiveFor(State state, int hash)
+        {
+            switch (state)
+            {
+                case State.Walking:
+                case State.GoingToFeed: return IsWalkLike(hash);
+                case State.Attacking: return hash == AttackStateHash;
+                case State.Hit: return hash == HitStateHash;
+                case State.Screaming: return hash == ScreamStateHash;
+                case State.KnockedDown: return hash == KnockDownStateHash || hash == GetUpStateHash;
+                case State.Reviving: return hash == ReviveStateHash;
+                case State.FakeDead:
+                case State.Dead: return IsDeadPose(hash);
+                case State.Devouring: return hash == KneelStateHash || hash == DevourStateHash;
+                default: return true;
+            }
+        }
+
+        // Estados que levam sozinhos ao certo (não contam como desencontro): andando, o fim de uma ação que ainda está saindo; morta, a
+        // queda/levantar que ainda vai chegar à pose de chão.
+        private static bool IsAllowedFor(State state, int hash)
+        {
+            switch (state)
+            {
+                case State.Walking:
+                case State.GoingToFeed:
+                    return hash == AttackStateHash || hash == HitStateHash || hash == ScreamStateHash || hash == GetUpStateHash || hash == ReviveStateHash;
+                case State.FakeDead:
+                case State.Dead:
+                    return hash == KnockDownStateHash || hash == GetUpStateHash || hash == ReviveStateHash;
+                default:
+                    return false;
+            }
+        }
+
+        // O Animator está (ou está indo) para um estado de chão: queda, levantar da queda ou levantar da vida extra.
+        private bool AnimatorTargetsDownState()
+        {
+            if (animator == null) return false;
+            int hash = animator.IsInTransition(0) ? animator.GetNextAnimatorStateInfo(0).shortNameHash : animator.GetCurrentAnimatorStateInfo(0).shortNameHash;
+            return hash == KnockDownStateHash || hash == GetUpStateHash || hash == ReviveStateHash;
+        }
+
+        private void WatchAnimator(float dt)
+        {
+            if (animator == null || !animator.isActiveAndEnabled || animator.runtimeAnimatorController == null || dt <= 0f) return;
+
+            if (Current != watchedState)
+            {
+                watchedState = Current;
+                mismatchTime = 0f;
+                sawActiveState = false;
+                downHoldTime = 0f;
+                triggersCleared = false;
+            }
+
+            AnimatorStateInfo info = animator.GetCurrentAnimatorStateInfo(0);
+            int current = info.shortNameHash;
+            bool inTransition = animator.IsInTransition(0);
+            int next = inTransition ? animator.GetNextAnimatorStateInfo(0).shortNameHash : 0;
+
+            // 1) Saída perdida: clipe de ação parado no último quadro bem depois do fim.
+            if (!inTransition && IsOneShot(current) && info.normalizedTime > 1f + StuckAtEndSeconds / Mathf.Max(0.05f, info.length))
+            {
+                RecoverFromStuckEnd(current);
+                return;
+            }
+
+            bool active = IsActiveFor(Current, current) || (inTransition && IsActiveFor(Current, next));
+            if (active && !inTransition) sawActiveState = true;
+
+            // 2) Levantou de verdade (o Animator já voltou a andar) antes do relógio: o corpo acompanha na hora (sem ficar parado de pé).
+            if (IsDown && sawActiveState && !inTransition && IsWalkLike(current))
+            {
+                Current = State.Walking;
+                stateTimer = 0f;
+                watchedState = Current;
+                return;
+            }
+
+            // 3) Andando, mas o Animator começou uma queda depois (o gatilho esperou um fade): o corpo acompanha a queda.
+            if (Current == State.Walking && !inTransition && (current == KnockDownStateHash || current == GetUpStateHash) && info.normalizedTime < 1f)
+            {
+                Current = State.KnockedDown;
+                stateTimer = 0.0001f;
+                StopWalking();
+                watchedState = Current;
+                sawActiveState = true;
+                return;
+            }
+
+            // 4) Andando com o Animator assentado no andar: gatilho que sobrou é velho (nenhum estado do corpo o espera) e dispararia uma
+            // ação fora de hora mais tarde. Limpa uma vez.
+            if (Current == State.Walking && !inTransition && IsWalkLike(current) && !triggersCleared)
+            {
+                ResetAllTriggers();
+                triggersCleared = true;
+            }
+
+            // 5) Desencontro que não se resolve sozinho: corrige depois de uma tolerância (cobre os fades normais).
+            bool allowed = IsAllowedFor(Current, current) || (inTransition && IsAllowedFor(Current, next));
+            if (active || allowed)
+            {
+                mismatchTime = 0f;
+                return;
+            }
+
+            mismatchTime += dt;
+            if (mismatchTime >= AnimatorMismatchGrace) Resync(current);
+        }
+
+        // Clipe parado no último quadro: segue para onde ele deveria ter ido.
+        private void RecoverFromStuckEnd(int current)
+        {
+            ResetAllTriggers();
+
+            if (current == KnockDownStateHash)
+            {
+                if (Current == State.Dead || Current == State.FakeDead)
+                {
+                    animator.CrossFadeInFixedTime(DeadGetUpStateHash, CollapseFade);
+                }
+                else
+                {
+                    animator.CrossFadeInFixedTime(GetUpStateHash, 0.4f);
+                    if (Current == State.Walking)
+                    {
+                        Current = State.KnockedDown;
+                        stateTimer = 0.0001f;
+                        StopWalking();
+                    }
+                }
+            }
+            else if (current == KneelStateHash)
+            {
+                animator.CrossFadeInFixedTime(DevourStateHash, 0.2f);
+            }
+            else if (current == ReviveStateHash && Current == State.Dead)
+            {
+                animator.CrossFadeInFixedTime(DeadReviveStateHash, CollapseFade);
+            }
+            else
+            {
+                animator.CrossFadeInFixedTime(restStateHash, 0.25f);
+                if (Current != State.Dead && Current != State.FakeDead && Current != State.Devouring && Current != State.GoingToFeed)
+                {
+                    Current = State.Walking;
+                    stateTimer = 0f;
+                }
+            }
+
+            mismatchTime = 0f;
+            watchedState = Current;
+        }
+
+        // Põe o Animator no estado que corresponde ao do corpo (ou, para uma ação que nem começou, devolve o corpo ao andar).
+        private void Resync(int current)
+        {
+            ResetAllTriggers();
+
+            switch (Current)
+            {
+                case State.Walking:
+                case State.GoingToFeed:
+                    animator.CrossFadeInFixedTime(restStateHash, 0.25f);
+                    break;
+
+                case State.Attacking:
+                case State.Hit:
+                case State.Screaming:
+                    // A ação não começou no Animator: em vez de tocá-la atrasada, volta a andar (o cérebro decide de novo).
+                    Current = State.Walking;
+                    stateTimer = 0f;
+                    if (!IsWalkLike(current)) animator.CrossFadeInFixedTime(restStateHash, 0.25f);
+                    break;
+
+                case State.KnockedDown:
+                    animator.CrossFadeInFixedTime(KnockDownStateHash, 0.15f);
+                    stateTimer = knockdownSeconds;
+                    break;
+
+                case State.FakeDead:
+                case State.Dead:
+                    animator.CrossFadeInFixedTime(DeathStateHash, 0.2f);
+                    break;
+
+                case State.Reviving:
+                    if (IsWalkLike(current))
+                    {
+                        Current = State.Walking;
+                        stateTimer = 0f;
+                    }
+                    else
+                    {
+                        animator.CrossFadeInFixedTime(ReviveStateHash, 0.35f);
+                    }
+
+                    break;
+
+                case State.Devouring:
+                    animator.CrossFadeInFixedTime(KneelStateHash, 0.2f);
+                    break;
+            }
+
+            mismatchTime = 0f;
+            watchedState = Current;
+        }
+
+        private void ResetAllTriggers()
+        {
+            foreach (int hash in triggerHashes) animator.ResetTrigger(hash);
+        }
+
         // Reage se passou o intervalo mínimo e não está na "armadura" depois de várias reações seguidas.
         private bool CanStagger() => Time.time >= staggerReadyAt && Time.time >= armorUntil;
 
@@ -1184,6 +1492,8 @@ namespace PROCEDURAL_GAME.Enemies
             UpdateKnockback(Time.deltaTime);
             if (Current == State.Dead || Current == State.Devouring) return;
 
+            UpdateSettle();
+
             // Reações temporárias acabam por relógio (o Animator sai sozinho pelo fim do clipe, no mesmo tempo). Caída "morta": ao fim do
             // tempo, levanta.
             if (stateTimer > 0f)
@@ -1191,8 +1501,21 @@ namespace PROCEDURAL_GAME.Enemies
                 stateTimer -= Time.deltaTime;
                 if (stateTimer <= 0f)
                 {
-                    if (Current == State.FakeDead) StartRevive();
-                    else Current = State.Walking;
+                    if (Current == State.FakeDead)
+                    {
+                        StartRevive();
+                    }
+                    else if (IsDown && AnimatorTargetsDownState() && downHoldTime < DownHoldMaxSeconds)
+                    {
+                        // O relógio acabou, mas a animação ainda está no chão/levantando (começou um pouco depois): espera ela terminar,
+                        // senão o corpo sairia andando deitado.
+                        downHoldTime += Time.deltaTime;
+                        stateTimer = 0.0001f;
+                    }
+                    else
+                    {
+                        Current = State.Walking;
+                    }
                 }
             }
 
@@ -1299,7 +1622,7 @@ namespace PROCEDURAL_GAME.Enemies
             }
 
             SetTurnAnimation(inPlace ? Mathf.Sign(angle) : 0f);
-            SetWalkAnimation(currentSpeed);
+            SetWalkAnimation(currentSpeed, wantsToMove && !turningInPlace);
         }
 
         // Ritmo da animação de giro no lugar (1 = o do clipe).
@@ -1322,9 +1645,11 @@ namespace PROCEDURAL_GAME.Enemies
         // Marcha (0 = andar, 1 = correr) segue o pedido de correr, em 'gaitBlendSeconds' (sem salto de pose). Ritmo = velocidade ÷
         // natural da mistura: andar mais rápido = passos mais rápidos; correr 50% mais rápido = corrida 50% mais acelerada (pés sem
         // deslizar). Parado = pose congelada (ainda não há clipe de idle).
-        private void SetWalkAnimation(float speed)
+        // 'wantsToMove': o cérebro pediu para andar (a pose sai da parada já no começo da aceleração, não depois).
+        private void SetWalkAnimation(float speed, bool wantsToMove = false)
         {
             if (animator == null) return;
+            if (hasMoving) animator.SetBool(MovingId, wantsToMove || speed > 0.05f);
 
             float target = requestedRun && speed > 0.05f ? 1f : 0f;
             gait = CanRun ? Mathf.MoveTowards(gait, target, Time.deltaTime / Mathf.Max(0.05f, gaitBlendSeconds)) : 0f;
@@ -1552,6 +1877,7 @@ namespace PROCEDURAL_GAME.Enemies
 
             // Tempo até estar deitada: a morte inteira; caindo (queda), o resto da queda; levantando, o desabar.
             float untilDown = deathSeconds;
+            bool fromFloor = Current == State.KnockedDown || Current == State.Reviving;
             if (Current == State.KnockedDown)
             {
                 float elapsed = knockdownSeconds - stateTimer;
@@ -1566,7 +1892,12 @@ namespace PROCEDURAL_GAME.Enemies
             TriggerDeath();
             StopWalking();
             Current = State.FakeDead;
-            stateTimer = untilDown + UnityEngine.Random.Range(Mathf.Min(fakeDeathSeconds.x, fakeDeathSeconds.y), Mathf.Max(fakeDeathSeconds.x, fakeDeathSeconds.y));
+            float lying = UnityEngine.Random.Range(Mathf.Min(fakeDeathSeconds.x, fakeDeathSeconds.y), Mathf.Max(fakeDeathSeconds.x, fakeDeathSeconds.y));
+
+            // Caída: o corpo se acomoda na pose final da morte antes de levantar (ver UpdateSettle); sempre dá tempo para isso.
+            if (hasSettle && fromFloor) lying = Mathf.Max(lying, settleSeconds + 0.5f);
+            stateTimer = untilDown + lying;
+            settleRequested = false;
             if (body != null) body.enabled = false;
         }
 
@@ -1577,7 +1908,9 @@ namespace PROCEDURAL_GAME.Enemies
             ResetActionTriggers();
             animator.ResetTrigger(ReviveId);
 
-            if (IsDown && hasDieDown) animator.SetTrigger(DieDownId);
+            // DieDown só sai dos estados de chão: se a queda ainda não começou no Animator (o gatilho dela estava esperando um fade), ele
+            // nunca seria usado e ela ficaria de pé parada; aí vale a morte normal.
+            if (IsDown && hasDieDown && AnimatorTargetsDownState()) animator.SetTrigger(DieDownId);
             else animator.SetTrigger(DieId);
         }
 
@@ -1662,6 +1995,12 @@ namespace PROCEDURAL_GAME.Enemies
             attackCancelled = false;
             knockdownFaceUntil = 0f;
             settledStateHash = 0;
+            watchedState = State.Walking;
+            mismatchTime = 0f;
+            sawActiveState = false;
+            downHoldTime = 0f;
+            triggersCleared = false;
+            settleRequested = false;
             fadeYaw = 0f;
             poseYaw = 0f;
             lastBodyCentroidFrame = -1;
@@ -1681,7 +2020,7 @@ namespace PROCEDURAL_GAME.Enemies
 #if UNITY_EDITOR || DEV_TOOLS
         private static readonly string[] DEV_StateNames =
         {
-            "Walk", "TurnLeft", "TurnRight", "Attack", "Hit", "Scream", "KnockDown", "GetUp", "DeadKnock", "DeadGetUp", "Death", "Revive",
+            "Walk", "Idle", "TurnLeft", "TurnRight", "Attack", "Hit", "Scream", "KnockDown", "GetUp", "DeadKnock", "DeadGetUp", "Death", "Revive",
             "DeadRevive", "KneelToDevour", "Devour"
         };
 
@@ -1722,6 +2061,10 @@ namespace PROCEDURAL_GAME.Enemies
             requestedSpeed = 0f;
             currentSpeed = 0f;
             speedVelocity = 0f;
+
+            // Parou (ação, reação, morte): o Animator também deixa de "querer andar" (as ações já voltam para a parada). O ritmo do andar
+            // não é zerado: durante o fade para a ação o andar continua se mexendo em vez de congelar.
+            if (animator != null && hasMoving) animator.SetBool(MovingId, false);
         }
     }
 }

@@ -26,6 +26,8 @@ namespace PROCEDURAL_GAME.EditorTools
         // Todos baixados pelo usuário no corpo dela.
         private const string TurnLeftPath = Root + "/Animations/Left Turn.fbx";
         private const string TurnRightPath = Root + "/Animations/Right Turn.fbx";
+        // Parada (Mixamo "Zombie Idle", baixado pelo usuário em 2026-11-21): sem ele, parada = pose do andar congelada.
+        private const string IdlePath = Root + "/Animations/Zombie Idle.fbx";
         private const string KnockdownPath = Root + "/Animations/Roll Kicking.fbx";
         private const string GetUpPath = Root + "/Animations/Stand Up.fbx";
         // Vida extra = Zombie Stand Up 2 (correção do usuário em 2026-11-18; o "Zombie Stand Up.fbx" antigo ficou sem uso).
@@ -100,6 +102,11 @@ namespace PROCEDURAL_GAME.EditorTools
         // Acima deste giro (graus) a passagem do chão vira corte seco (com o corpo realinhado no frame da troca pelo Zombie).
         private const float FloorFadeMaxAngle = 165f;
 
+        // Vida extra com ela caída (morta na queda ou levantando): durante o tempo no chão o corpo se ACOMODA, devagar, na pose final da
+        // morte (como um corpo relaxando), e o Zombie Stand Up 2 sempre sai dali, a passagem mais parecida medida. Direto da pose da queda
+        // as poses diferiam ~1 m em média e o corpo dava um salto ao começar a levantar.
+        private const float SettleFade = 0.8f;
+
         // Passo (s) da amostragem das poses na busca da passagem.
         private const float PoseStep = 1f / 30f;
 
@@ -107,7 +114,10 @@ namespace PROCEDURAL_GAME.EditorTools
         private sealed class ClipSet
         {
             public AnimationClip walk, run, runAlt, scream, attack, hit, death, kneel, devour;
-            public AnimationClip turnLeft, turnRight, knockdown, getUp, revive;
+            public AnimationClip turnLeft, turnRight, knockdown, getUp, revive, idle;
+
+            // Estado para onde as ações voltam: a parada, se houver o clipe; senão o andar.
+            public string RestName => idle != null ? "Idle" : "Walk";
             public float attackSeconds;
             public Vector2 attackReach;
             public Zombie.Swipe[] swipes;
@@ -166,6 +176,9 @@ namespace PROCEDURAL_GAME.EditorTools
                 return IsFloorToGetUp(to) ? FloorHandoffFade : normal;
             }
 
+            // Origens caídas (DeadKnock, DeadGetUp) que se acomodam na pose final da morte antes da vida extra (giro dentro do limite do fade).
+            public readonly HashSet<string> settles = new HashSet<string>();
+
             public bool HasTurns => turnLeft != null && turnRight != null;
             public bool HasKnockdown => knockdown != null && getUp != null;
         }
@@ -206,6 +219,9 @@ namespace PROCEDURAL_GAME.EditorTools
             clips.turnRight = EnsureOptionalClip(TurnRightPath, avatar, loop: true, "giro no lugar (direita)");
             if (!clips.HasTurns) clips.turnLeft = clips.turnRight = null;
 
+            // Parada em loop (rotação da raiz fora da pose, como o andar: o código vira o corpo).
+            clips.idle = EnsureOptionalClip(IdlePath, avatar, loop: true, "parada (Zombie Idle)");
+
             clips.knockdown = EnsureOptionalClip(KnockdownPath, avatar, loop: false, "queda para trás (Roll Kicking)");
             clips.getUp = EnsureOptionalClip(GetUpPath, avatar, loop: false, "levantar da queda (Stand Up)");
             if (!clips.HasKnockdown) clips.knockdown = clips.getUp = null;
@@ -243,6 +259,7 @@ namespace PROCEDURAL_GAME.EditorTools
                       (clips.run != null ? $", corrida {clips.run.length:0.00} s" : ", SEM corrida") +
                       (clips.runAlt != null ? $", segunda corrida {clips.runAlt.length:0.00} s" : string.Empty) +
                       (clips.HasTurns ? ", giro no lugar" : ", SEM giro no lugar") +
+                      (clips.idle != null ? $", parada {clips.idle.length:0.00} s" : ", SEM parada (pose do andar congelada)") +
                       (clips.HasKnockdown ? $", queda {clips.knockdown.length:0.00} s + levantar {clips.getUp.length:0.00} s" : ", SEM queda") +
                       (clips.revive != null ? $", vida extra (levantar {clips.revive.length:0.00} s)" : ", SEM vida extra") +
                       ". Teste no jogo pelo painel DEV > ZUMBI (TESTE).");
@@ -514,6 +531,7 @@ namespace PROCEDURAL_GAME.EditorTools
             AnimatorController controller = AnimatorController.CreateAnimatorControllerAtPath(ControllerPath);
 
             controller.AddParameter(new AnimatorControllerParameter { name = "WalkSpeed", type = AnimatorControllerParameterType.Float, defaultFloat = 1f });
+            if (clips.idle != null) controller.AddParameter("Moving", AnimatorControllerParameterType.Bool);
             controller.AddParameter("Attack", AnimatorControllerParameterType.Trigger);
             controller.AddParameter("Hit", AnimatorControllerParameterType.Trigger);
             controller.AddParameter("Die", AnimatorControllerParameterType.Trigger);
@@ -573,6 +591,21 @@ namespace PROCEDURAL_GAME.EditorTools
             walkState.speedParameterActive = true;
             machine.defaultState = walkState;
 
+            // Parada (Zombie Idle): o Zombie liga "Moving" quando quer andar. Antes, parada = pose do andar congelada (WalkSpeed 0), que
+            // parecia travada. As trocas podem ser interrompidas pelo destino: começar a andar no meio do fade para a parada (ou atacar,
+            // ser acertada) não espera o fade acabar.
+            AnimatorState idleState = null;
+            if (clips.idle != null)
+            {
+                idleState = AddState(machine, "Idle", clips.idle);
+                machine.defaultState = idleState;
+                AddBoolCondition(walkState, idleState, "Moving", false, IdleFade);
+                AddBoolCondition(idleState, walkState, "Moving", true, ExitFade);
+            }
+
+            // Para onde as ações voltam (a parada; o Zombie liga "Moving" e ela sai andando se precisar).
+            AnimatorState restState = idleState != null ? idleState : walkState;
+
             AnimatorState attackState = AddState(machine, "Attack", clips.attack);
             attackState.speed = AttackSpeed;
             AnimatorState hitState = AddState(machine, "Hit", clips.hit);
@@ -604,12 +637,26 @@ namespace PROCEDURAL_GAME.EditorTools
                 AddCondition(turnRightState, turnLeftState, AnimatorConditionMode.Less, -0.5f, "Turn");
                 AddCondition(walkState, turnLeftState, AnimatorConditionMode.Less, -0.5f, "Turn");
                 AddCondition(walkState, turnRightState, AnimatorConditionMode.Greater, 0.5f, "Turn");
-                AddCondition(turnLeftState, walkState, AnimatorConditionMode.Greater, -0.5f, "Turn");
-                AddCondition(turnRightState, walkState, AnimatorConditionMode.Less, 0.5f, "Turn");
+                if (idleState != null)
+                {
+                    // Parada também gira no lugar; ao terminar o giro vai para a parada ou para o andar conforme "Moving".
+                    AddCondition(idleState, turnLeftState, AnimatorConditionMode.Less, -0.5f, "Turn");
+                    AddCondition(idleState, turnRightState, AnimatorConditionMode.Greater, 0.5f, "Turn");
+                    AddTurnExit(turnLeftState, walkState, AnimatorConditionMode.Greater, -0.5f, true);
+                    AddTurnExit(turnLeftState, idleState, AnimatorConditionMode.Greater, -0.5f, false);
+                    AddTurnExit(turnRightState, walkState, AnimatorConditionMode.Less, 0.5f, true);
+                    AddTurnExit(turnRightState, idleState, AnimatorConditionMode.Less, 0.5f, false);
+                }
+                else
+                {
+                    AddCondition(turnLeftState, walkState, AnimatorConditionMode.Greater, -0.5f, "Turn");
+                    AddCondition(turnRightState, walkState, AnimatorConditionMode.Less, 0.5f, "Turn");
+                }
             }
 
             // Estados "de andar" (andar e os giros): de qualquer um deles as ações entram na hora, nunca ficam esperando o giro acabar.
             List<AnimatorState> walkLike = new List<AnimatorState> { walkState };
+            if (idleState != null) walkLike.Add(idleState);
             if (turnLeftState != null) walkLike.Add(turnLeftState);
             if (turnRightState != null) walkLike.Add(turnRightState);
 
@@ -617,19 +664,19 @@ namespace PROCEDURAL_GAME.EditorTools
             if (screamState != null)
             {
                 foreach (AnimatorState from in walkLike) AddTrigger(from, screamState, "Scream");
-                AddExit(screamState, walkState, clips.scream);
+                AddExit(screamState, restState, clips.scream);
             }
 
             foreach (AnimatorState from in walkLike) AddTrigger(from, attackState, "Attack");
             // Interrompido (o jogador se afastou para fora do alcance): volta a andar na hora, com fade, para perseguir.
             AddTrigger(attackState, walkState, "StopAttack", StopAttackFade);
-            AddExit(attackState, walkState, clips.attack, clips.attackSeconds);
+            AddExit(attackState, restState, clips.attack, clips.attackSeconds);
 
             // Golpe recebido (reação curta): de andar/girar, atacando, gritando ou no meio de outra reação (recomeça).
             List<AnimatorState> canBeHit = new List<AnimatorState>(walkLike) { attackState, hitState };
             if (screamState != null) canBeHit.Add(screamState);
             foreach (AnimatorState from in canBeHit) AddTrigger(from, hitState, "Hit");
-            AddExit(hitState, walkState, clips.hit);
+            AddExit(hitState, restState, clips.hit);
 
             // Queda para trás + levantar (intercalada com a reação curta pelo Zombie). Golpes durante a queda só tiram vida.
             // Golpe fatal com ela no chão (ou levantando): "DieDown" = fica caída na pose em que está (estados parados "Dead*", cada um com
@@ -658,7 +705,7 @@ namespace PROCEDURAL_GAME.EditorTools
 
                 // Morta levantando: desaba para a pose deitada do levantar (o ponto em que ele entra).
                 AddTrigger(getUpState, deadGetUpState, "DieDown", CollapseFade, getUpEntry);
-                AddExit(getUpState, walkState, clips.getUp, -1f, clips.Fade("GetUp", "Walk", ExitFade));
+                AddExit(getUpState, restState, clips.getUp, -1f, clips.Fade("GetUp", clips.RestName, ExitFade));
             }
 
             // Vida extra: da pose de morte (ou caída da queda), levanta (Zombie Stand Up 2) e volta a andar.
@@ -670,10 +717,13 @@ namespace PROCEDURAL_GAME.EditorTools
                 // Entra no ponto do Zombie Stand Up 2 cuja pose deitada mais se parece com a de onde ela está (medido por origem), com fade.
                 float reviveLength = clips.revive.length;
                 AddTrigger(deathState, reviveState, "Revive", clips.Fade("Death", "Revive", ExitFade), clips.ReviveEntry("Death") / reviveLength);
-                if (deadKnockState != null) AddTrigger(deadKnockState, reviveState, "Revive", clips.Fade("DeadKnock", "Revive", ExitFade), clips.ReviveEntry("DeadKnock") / reviveLength);
-                if (deadGetUpState != null) AddTrigger(deadGetUpState, reviveState, "Revive", clips.Fade("DeadGetUp", "Revive", ExitFade), clips.ReviveEntry("DeadGetUp") / reviveLength);
+                // Caída (morta na queda ou levantando): se acomoda devagar na pose final da morte ("Settle", pedido pelo Zombie logo que ela
+                // assenta no chão) e levanta de lá. Origem cuja acomodação não foi aprovada na medida: levanta direto, como antes.
+                if (clips.settles.Count > 0) controller.AddParameter("Settle", AnimatorControllerParameterType.Trigger);
+                if (deadKnockState != null) AddDeadToRevive(clips, deadKnockState, "DeadKnock", deathState, reviveState, reviveLength);
+                if (deadGetUpState != null) AddDeadToRevive(clips, deadGetUpState, "DeadGetUp", deathState, reviveState, reviveLength);
                 AddTrigger(reviveState, deadReviveState, "DieDown", CollapseFade);
-                AddExit(reviveState, walkState, clips.revive, -1f, clips.Fade("Revive", "Walk", ExitFade));
+                AddExit(reviveState, restState, clips.revive, -1f, clips.Fade("Revive", clips.RestName, ExitFade));
             }
 
             // Morte: de qualquer estado vivo de pé (no chão vale o DieDown acima); só sai pelo levantar da vida extra.
@@ -689,6 +739,31 @@ namespace PROCEDURAL_GAME.EditorTools
             return controller;
         }
 
+        // Fade (s) do andar para a parada.
+        private const float IdleFade = 0.25f;
+
+        // Andar <-> parada por "Moving", interrompível pelo destino.
+        private static void AddBoolCondition(AnimatorState from, AnimatorState to, string parameter, bool value, float duration)
+        {
+            AnimatorStateTransition transition = from.AddTransition(to);
+            transition.hasExitTime = false;
+            transition.hasFixedDuration = true;
+            transition.duration = duration;
+            transition.interruptionSource = TransitionInterruptionSource.Destination;
+            transition.AddCondition(value ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot, 0f, parameter);
+        }
+
+        // Fim do giro no lugar (Turn neutro): para o andar se ela quer andar, senão para a parada.
+        private static void AddTurnExit(AnimatorState from, AnimatorState to, AnimatorConditionMode mode, float threshold, bool moving)
+        {
+            AnimatorStateTransition transition = from.AddTransition(to);
+            transition.hasExitTime = false;
+            transition.hasFixedDuration = true;
+            transition.duration = ExitFade;
+            transition.AddCondition(mode, threshold, "Turn");
+            transition.AddCondition(moving ? AnimatorConditionMode.If : AnimatorConditionMode.IfNot, 0f, "Moving");
+        }
+
         // Transição por condição de parâmetro float (giro no lugar), sem esperar o fim do clipe.
         private static void AddCondition(AnimatorState from, AnimatorState to, AnimatorConditionMode mode, float threshold, string parameter)
         {
@@ -697,6 +772,18 @@ namespace PROCEDURAL_GAME.EditorTools
             transition.hasFixedDuration = true;
             transition.duration = ExitFade;
             transition.AddCondition(mode, threshold, parameter);
+        }
+
+        // Da pose caída parada: acomoda na pose final da morte (fade lento, entra no fim do clipe de morte) ou, sem acomodação, levanta direto.
+        private static void AddDeadToRevive(ClipSet clips, AnimatorState dead, string deadName, AnimatorState death, AnimatorState revive, float reviveLength)
+        {
+            if (clips.settles.Contains(deadName))
+            {
+                AddTrigger(dead, death, "Settle", SettleFade, 0.999f);
+                return;
+            }
+
+            AddTrigger(dead, revive, "Revive", clips.Fade(deadName, "Revive", ExitFade), clips.ReviveEntry(deadName) / reviveLength);
         }
 
         // Estado PARADO numa pose de um clipe (velocidade 0): o ponto vem do "offset" da transição que entra nele.
@@ -846,6 +933,7 @@ namespace PROCEDURAL_GAME.EditorTools
                 }
 
                 serialized.FindProperty("deathSeconds").floatValue = clips.death.length;
+                serialized.FindProperty("settleSeconds").floatValue = clips.settles.Count > 0 ? SettleFade : 0f;
 
                 // Giro do corpo em cada passagem entre poses (o Zombie aplica no objeto na hora da passagem).
                 SerializedProperty handoffList = serialized.FindProperty("poseHandoffs");
@@ -1171,6 +1259,26 @@ namespace PROCEDURAL_GAME.EditorTools
                 text.Add($"  [{what}: sai em {match.fromTime:0.00} s, entra em {match.toTime:0.00} s, diferença média {match.rms * Scale:0.00} m]");
             }
 
+            // Acomodação de uma pose caída parada na pose final da morte (fade lento, corpo girado e preso no lugar pelo Zombie). Giro
+            // perto de 180° não entra (a mistura poderia girar pelo lado errado): essa origem continua levantando direto, como antes.
+            void AddSettle(string from, AnimationClip clip, float time, string what)
+            {
+                PoseMatch match = MatchStaticPoses(modelAsset, clip, time, clips.death, clips.death.length);
+                if (Mathf.Abs(match.yaw) > FloorFadeMaxAngle)
+                {
+                    text.Add($"  [{what} -> pose final da morte: giro {match.yaw:0}°, grande demais; levanta direto]");
+                    return;
+                }
+
+                // Registrado direto (não por Add): é um fade lento, nunca corte seco. A vida extra dessa origem sai da morte, então o ponto
+                // de entrada medido para ela não vale mais (nem para a duração do levantar).
+                clips.settles.Add(from);
+                clips.reviveEntry.Remove(from);
+                clips.handoffs.Add(new Zombie.PoseHandoff { from = from, to = "Death", yaw = Mathf.Abs(match.yaw) < 3f ? 0f : match.yaw });
+                text.Add($"{from} -> Death {match.yaw:0}°");
+                text.Add($"  [{what} -> pose final da morte em {SettleFade:0.0} s, diferença média {match.rms * Scale:0.00} m; a vida extra sai da morte]");
+            }
+
             try
             {
                 // Passagens do chão (giro + ponto de saída/entrada). Medidas antes das outras: o IsCut delas depende do floorMeasured.
@@ -1203,11 +1311,17 @@ namespace PROCEDURAL_GAME.EditorTools
                         PoseMatch getUp = FindFloorHandoff(modelAsset, clips.getUp, clips.getUpEntry, clips.getUpEntry, true, clips.revive, reviveSearch);
                         clips.reviveEntry["DeadGetUp"] = getUp.toTime;
                         AddFloor("DeadGetUp", "Revive", getUp, "caída levantando -> Zombie Stand Up 2");
+
+                        // Acomodação: das duas poses caídas para a pose final da morte (de onde o Zombie Stand Up 2 sai melhor).
+                        AddSettle("DeadKnock", clips.knockdown, clips.knockdownExit, "caída na queda");
+                        AddSettle("DeadGetUp", clips.getUp, clips.getUpEntry, "caída levantando");
                     }
                 }
 
-                if (clips.HasKnockdown) Add("GetUp", "Walk", StandingYaw(modelAsset, clips.getUp, clips.getUp.length));
-                if (clips.revive != null) Add("Revive", "Walk", StandingYaw(modelAsset, clips.revive, clips.revive.length));
+                // Para onde a pose de descanso (parada ou andar) olha no espaço do modelo: o giro da passagem é a diferença.
+                float restYaw = clips.idle != null ? StandingYaw(modelAsset, clips.idle, 0f) : 0f;
+                if (clips.HasKnockdown) Add("GetUp", clips.RestName, Mathf.DeltaAngle(restYaw, StandingYaw(modelAsset, clips.getUp, clips.getUp.length)));
+                if (clips.revive != null) Add("Revive", clips.RestName, Mathf.DeltaAngle(restYaw, StandingYaw(modelAsset, clips.revive, clips.revive.length)));
             }
             catch (System.Exception e)
             {
@@ -1219,6 +1333,46 @@ namespace PROCEDURAL_GAME.EditorTools
             }
 
             if (text.Count > 0) Debug.Log($"Mulher Zumbi: passagens entre poses (giro do corpo; do chão para o levantar com fade de {FloorHandoffFade:0.0} s): {string.Join(", ", text)}.");
+        }
+
+        /// <summary>Giro (graus) que alinha a pose de 'b' no tempo tb à de 'a' no tempo ta (ossos em relação ao quadril) e a diferença média.</summary>
+        private static PoseMatch MatchStaticPoses(GameObject modelAsset, AnimationClip a, float ta, AnimationClip b, float tb)
+        {
+            Vector3[] poseA = SamplePose(modelAsset, a, ta);
+            Vector3[] poseB = SamplePose(modelAsset, b, tb);
+
+            float Error(float yaw)
+            {
+                Quaternion rotation = Quaternion.Euler(0f, yaw, 0f);
+                float sum = 0f;
+                for (int i = 0; i < poseA.Length; i++) sum += (rotation * poseB[i] - poseA[i]).sqrMagnitude;
+                return sum;
+            }
+
+            float best = 0f;
+            float bestError = float.MaxValue;
+            for (int degrees = -180; degrees < 180; degrees++)
+            {
+                float error = Error(degrees);
+                if (error < bestError)
+                {
+                    bestError = error;
+                    best = degrees;
+                }
+            }
+
+            float coarse = best;
+            for (float yaw = coarse - 1f; yaw <= coarse + 1f; yaw += 0.1f)
+            {
+                float error = Error(yaw);
+                if (error < bestError)
+                {
+                    bestError = error;
+                    best = yaw;
+                }
+            }
+
+            return new PoseMatch { fromTime = ta, toTime = tb, yaw = Mathf.DeltaAngle(0f, best), rms = Mathf.Sqrt(bestError / poseA.Length) };
         }
 
         /// <summary>Par de instantes (s) escolhido para passar de uma pose a outra, o giro (graus) que alinha as duas e a diferença média (m, escala 1).</summary>
@@ -1434,7 +1588,7 @@ namespace PROCEDURAL_GAME.EditorTools
 
             List<AnimationClip> list = new List<AnimationClip>();
             foreach (AnimationClip clip in new[] { clips.walk, clips.run, clips.runAlt, clips.attack, clips.hit, clips.death, clips.kneel, clips.devour,
-                         clips.scream, clips.turnLeft, clips.turnRight, clips.knockdown, clips.getUp, clips.revive })
+                         clips.scream, clips.turnLeft, clips.turnRight, clips.knockdown, clips.getUp, clips.revive, clips.idle })
             {
                 if (clip != null) list.Add(clip);
             }
@@ -1442,7 +1596,7 @@ namespace PROCEDURAL_GAME.EditorTools
             // Pés e dedos: só nas animações DE PÉ (andar, correr, girar). Deitada o tornozelo fica mais baixo que de pé (pé de lado); com essa
             // medida o andar afundaria os pés alguns centímetros. Mãos, joelhos, quadril, peito e cabeça: em todas.
             HashSet<AnimationClip> standing = new HashSet<AnimationClip>();
-            foreach (AnimationClip clip in new[] { clips.walk, clips.run, clips.turnLeft, clips.turnRight })
+            foreach (AnimationClip clip in new[] { clips.walk, clips.run, clips.turnLeft, clips.turnRight, clips.idle })
             {
                 if (clip != null) standing.Add(clip);
             }
@@ -1543,7 +1697,36 @@ namespace PROCEDURAL_GAME.EditorTools
         }
 
         // Altura do modelo já escalado (limites das malhas na pose de importação, com os pés em y = 0).
+        // Altura do topo da cabeça (osso HeadTop_End do Mixamo; sem ele, o osso da cabeça + ~11 cm) acima dos pés, já escalada. Os limites
+        // das malhas davam ~20 cm a mais (folga dos limites): a cápsula passava da cabeça e os olhos (92% da altura) ficavam acima dela.
         private static float MeasureHeight(GameObject model)
+        {
+            float bounds = MeasureBoundsHeight(model);
+            Animator animator = model.GetComponent<Animator>();
+            Transform head = animator != null && animator.isHuman ? animator.GetBoneTransform(HumanBodyBones.Head) : null;
+            if (head == null) return bounds;
+
+            Transform top = null;
+            foreach (Transform child in head.GetComponentsInChildren<Transform>(true))
+            {
+                if (child.name.EndsWith("HeadTop_End", System.StringComparison.OrdinalIgnoreCase)) top = child;
+            }
+
+            float height = top != null
+                ? top.position.y - model.transform.position.y
+                : head.position.y - model.transform.position.y + 0.11f * Scale;
+
+            if (height < 0.5f * Scale || height > 3f * Scale)
+            {
+                Debug.LogWarning($"Mulher Zumbi: altura pela cabeça estranha ({height:0.00} m); usando a dos limites das malhas ({bounds:0.00} m).");
+                return bounds;
+            }
+
+            Debug.Log($"Mulher Zumbi: altura pelo topo da cabeça {height:0.00} m ({(top != null ? "HeadTop_End" : "osso da cabeça + 11 cm")}; os limites das malhas davam {bounds:0.00} m).");
+            return height;
+        }
+
+        private static float MeasureBoundsHeight(GameObject model)
         {
             bool found = false;
             Bounds bounds = default;
