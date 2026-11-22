@@ -18,10 +18,13 @@
 // Sem texturas, o WorldGenerator põe uma textura branca e _GroundStrength = 0: o resultado é só a cor de vértice.
 //
 // Variação da textura (para não formar o padrão de quadradinhos): o chão é dividido em manchas de formato irregular e cada mancha lê a
-// textura com um deslocamento próprio. A divisão vem de uma soma de senos da posição, calculada POR VÉRTICE (1 m entre vértices; custa
-// nada por pixel), e fica no w de positionWS, sem interpolador novo. Dentro de uma mancha é uma leitura só, como antes; só na faixa
-// estreita de transição (cerca de 1/4 dos pixels) são duas. Sem rotação: as normais continuam valendo sem conta extra. As derivadas são as da
-// coordenada SEM deslocamento: o mipmap não salta na fronteira. O global _TileVariationOff (ferramenta DEV) desliga para comparar o FPS.
+// textura com um deslocamento próprio. A divisão vem de uma soma de senos da posição, calculada POR PIXEL (a 1ª versão calculava nos
+// vértices, a cada 1 m, e interpolava: a borda das manchas saía em trechos retos que seguiam os triângulos). Dentro de uma mancha é uma
+// leitura só, como antes; na faixa de transição (cerca de 1/3 dos pixels) são duas, misturadas PRESERVANDO O CONTRASTE (média da
+// textura + desvios das duas leituras divididos por sqrt(a² + b²); Heitz e Neyret 2018, versão só com média e variância): a mistura
+// comum 50/50 anulava claros com escuros e a faixa ficava lisa e borrada, lida como uma LINHA no chão. A média vem do último mipmap
+// (1 texel, sempre no cache). Sem rotação: as normais continuam valendo sem conta extra. As derivadas são as da coordenada SEM
+// deslocamento: o mipmap não salta na fronteira. O global _TileVariationOff (ferramenta DEV) desliga para comparar o FPS.
 //
 // Sombras: este shader só RECEBE as sombras da luz principal (árvores e pedras projetam no terreno); o terreno em si
 // não projeta, então não tem passe ShadowCaster. Com as sombras desligadas no jogo, a variante sem sombras é usada e
@@ -106,9 +109,13 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
             // Quantas manchas por unidade do campo de senos: com a textura repetindo a cada 4 m, dá manchas de uns 4 a 8 m.
             static const float TilePatchScale = 1.6;
 
-            // Faixa (dentro de cada mancha, 0 a 1) em que uma mancha se mistura com a seguinte. Mais larga = transição mais suave e mais leituras duplas.
-            static const float TileBlendStart = 0.38;
-            static const float TileBlendEnd = 0.62;
+            // Faixa (dentro de cada mancha, 0 a 1) em que uma mancha se mistura com a seguinte. Mais larga = transição mais suave e mais leituras
+            // duplas. Era 0,38–0,62: com a mistura que preserva o contraste a faixa pode ser mais larga sem borrar.
+            static const float TileBlendStart = 0.32;
+            static const float TileBlendEnd = 0.68;
+
+            // Mipmap lido como "média da textura": acima do último nível o hardware usa o último (1 texel).
+            static const float MeanLod = 16.0;
 
             // Campo suave e sem repetição visível: senos de frequências sem múltiplo comum, um deformando o outro. Função só da posição: continua
             // igual na divisa entre chunks.
@@ -119,9 +126,11 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                       + 0.5 * sin((xz.x + xz.y) * 0.127) + 3.0) * TilePatchScale;
             }
 
-            // Lê a textura com o deslocamento da mancha; só na faixa de transição lê duas vezes. O ramo é seguro: o mipmap vem das derivadas passadas.
-            // Uma variável sempre inicializada e um único retorno: com três 'return' em ramos o compilador avisava "use of potentially
-            // uninitialized variable (SampleVaried)" no build. Mesmo resultado e mesmas leituras: 1 fora da transição, 2 dentro.
+            // Lê a textura com o deslocamento da mancha; só na faixa de transição lê duas vezes (+ a média, 1 texel do último mipmap). O ramo é
+            // seguro: o mipmap vem das derivadas passadas. Uma variável sempre inicializada e um único retorno: com três 'return' em ramos o
+            // compilador avisava "use of potentially uninitialized variable (SampleVaried)" no build.
+            // Mistura que preserva o contraste: média + (desvio A × a + desvio B × b) / sqrt(a² + b²). No meio da faixa (a = b = 0,5) os desvios
+            // são multiplicados por 1,41 em vez de cair à metade: o grão da textura fica igual ao do resto do chão.
             half4 SampleVaried(TEXTURE2D_PARAM(tex, samp), float2 uvA, float2 uvB, half blend, float2 dx, float2 dy)
             {
                 float2 firstUv = blend >= 1.0h ? uvB : uvA;
@@ -129,7 +138,11 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
 
                 if (blend > 0.0h && blend < 1.0h)
                 {
-                    result = lerp(result, SAMPLE_TEXTURE2D_GRAD(tex, samp, uvB, dx, dy), blend);
+                    half4 other = SAMPLE_TEXTURE2D_GRAD(tex, samp, uvB, dx, dy);
+                    half4 mean = SAMPLE_TEXTURE2D_LOD(tex, samp, uvA, MeanLod);
+                    half keep = 1.0h - blend;
+                    half norm = rsqrt(keep * keep + blend * blend);
+                    result = saturate(mean + ((result - mean) * keep + (other - mean) * blend) * norm);
                 }
 
                 return result;
@@ -150,7 +163,7 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                 half4  color      : TEXCOORD0; // rgb = cor de vértice; a = quanto da textura vale (1 - rocha)
                 half3  normalWS   : TEXCOORD1;
                 half   fogFactor  : TEXCOORD2;
-                float4 positionWS : TEXCOORD3; // xyz = posição; w = campo das manchas de variação da textura
+                float3 positionWS : TEXCOORD3;
                 half2  weights    : TEXCOORD4;
                 half2  sand       : TEXCOORD5;
             };
@@ -161,7 +174,7 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
 
                 VertexPositionInputs positions = GetVertexPositionInputs(input.positionOS.xyz);
                 output.positionCS = positions.positionCS;
-                output.positionWS = float4(positions.positionWS, TilePatchField(positions.positionWS.xz));
+                output.positionWS = positions.positionWS;
                 output.normalWS = TransformObjectToWorldNormal(input.normalOS);
                 output.color = input.color;
                 output.weights = input.weights;
@@ -181,8 +194,9 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                 float2 ddxUv = ddx(groundUv);
                 float2 ddyUv = ddy(groundUv);
 
-                // Mancha atual e seguinte: cada uma com o seu deslocamento (razão áurea e raiz de 2: não se repetem tão cedo).
-                float patchField = _TileVariationOff > 0.5 ? 0.0 : input.positionWS.w;
+                // Mancha atual e seguinte: cada uma com o seu deslocamento (razão áurea e raiz de 2: não se repetem tão cedo). Campo por pixel:
+                // bordas em curvas suaves, não em segmentos retos dos triângulos.
+                float patchField = _TileVariationOff > 0.5 ? 0.0 : TilePatchField(input.positionWS.xz);
                 float patchIndex = floor(patchField);
                 float2 uvA = groundUv + frac(patchIndex * float2(0.618034, 0.414214));
                 float2 uvB = groundUv + frac((patchIndex + 1.0) * float2(0.618034, 0.414214));

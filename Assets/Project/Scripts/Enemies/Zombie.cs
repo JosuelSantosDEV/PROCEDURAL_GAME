@@ -315,8 +315,21 @@ namespace PROCEDURAL_GAME.Enemies
         [Tooltip("Esta zumbi tem uma vida extra (o EnemySpawner sorteia por vaga; a ferramenta DEV liga).")]
         [SerializeField] private bool hasExtraLife = false;
 
-        [Tooltip("Caída com vida extra: tempo (s) em que o corpo se acomoda na pose final da morte antes de levantar (gravado pelo menu; 0 = sem acomodação).")]
+        [Tooltip("Morta caída (de verdade ou com vida extra): tempo (s) em que o corpo desaba até a pose final da morte (gravado pelo menu; 0 = sem desabar).")]
         [SerializeField, Min(0f)] private float settleSeconds = 0f;
+
+        [Header("Levantando (queda e vida extra)")]
+        [Tooltip("Ponto (0 a 1) do levantar da queda a partir do qual ela já está de pé o bastante: golpes tocam a reação curta e o golpe fatal, a morte de pé. Antes disso só tiram vida. Medido pelo menu (1 = nunca).")]
+        [SerializeField, Range(0f, 1f)] private float getUpRisenPhase = 1f;
+
+        [Tooltip("O mesmo para o levantar da vida extra (Zombie Stand Up 2).")]
+        [SerializeField, Range(0f, 1f)] private float reviveRisenPhase = 1f;
+
+        [Tooltip("Para onde a reação curta olha no começo (graus, espaço do modelo), medido pelo menu: na passagem do levantar para ela o corpo gira o necessário.")]
+        [SerializeField] private float hitStartYaw = 0f;
+
+        [Tooltip("Para onde a animação de morte olha no começo (graus, espaço do modelo), medido pelo menu.")]
+        [SerializeField] private float deathStartYaw = 0f;
 
         [Tooltip("Tempo (s) caída, depois do fim da animação de morte, antes de se levantar (sorteado entre x e y).")]
         [SerializeField] private Vector2 fakeDeathSeconds = new Vector2(2.5f, 4.5f);
@@ -429,6 +442,12 @@ namespace PROCEDURAL_GAME.Enemies
         private bool hasSettle;
         private bool settleRequested;
 
+        // Lados do corpo (para onde a pose está virada, medido ao vivo na passagem do levantar para a reação ou a morte de pé).
+        private Transform leftUpperLeg;
+        private Transform rightUpperLeg;
+        private Transform leftUpperArm;
+        private Transform rightUpperArm;
+
         // Centro do corpo na tela no fim do frame anterior (média dos ossos de contato, mundo) e o frame em que foi medido: no corte seco
         // entre poses, a pose nova é levada até ele (sem o "teleporte" do corpo).
         private Vector3 lastBodyCentroid;
@@ -519,6 +538,10 @@ namespace PROCEDURAL_GAME.Enemies
                 rightHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
                 hipsBone = animator.GetBoneTransform(HumanBodyBones.Hips);
                 headBone = animator.GetBoneTransform(HumanBodyBones.Head);
+                leftUpperLeg = animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
+                rightUpperLeg = animator.GetBoneTransform(HumanBodyBones.RightUpperLeg);
+                leftUpperArm = animator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
+                rightUpperArm = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
 
                 // Mesma ordem de ContactBoneIds (e de contactClearances): um osso ausente fica nulo, sem deslocar os outros.
                 contactBones = new Transform[ContactBoneIds.Length];
@@ -618,6 +641,15 @@ namespace PROCEDURAL_GAME.Enemies
                     // Começo do fade: gira o objeto uma vez; a pose nova passa a ser a referência.
                     EndPin();
                     fadeYaw = FindHandoff(current, next);
+
+                    // Do levantar (já de pé o bastante) para a reação curta ou a morte de pé: o giro vem da pose de AGORA (o levantar vai
+                    // virando o corpo; uma medida fixa só valeria para um ponto do clipe).
+                    if ((current == GetUpStateHash || current == ReviveStateHash) && (next == HitStateHash || next == DeathStateHash) &&
+                        TryGetLiveFacingYaw(out float facing))
+                    {
+                        fadeYaw = Mathf.DeltaAngle(next == HitStateHash ? hitStartYaw : deathStartYaw, facing);
+                    }
+
                     if (fadeYaw != 0f) transform.rotation = Quaternion.AngleAxis(fadeYaw, Vector3.up) * transform.rotation;
                     settledStateHash = next;
 
@@ -626,7 +658,7 @@ namespace PROCEDURAL_GAME.Enemies
                     if (next == GetUpStateHash || next == ReviveStateHash) StartPin();
 
                     // Acomodação da caída na pose final da morte: o corpo também fica preso no lugar (só muda a pose).
-                    else if (next == DeathStateHash && (current == DeadKnockStateHash || current == DeadGetUpStateHash)) StartPin();
+                    else if (next == DeathStateHash && (current == DeadKnockStateHash || current == DeadGetUpStateHash || current == DeadReviveStateHash)) StartPin();
                 }
 
                 // A pose antiga (virada fadeYaw a mais no espaço do modelo) ainda pesa (1 - w): o modelo compensa essa parte.
@@ -1039,29 +1071,34 @@ namespace PROCEDURAL_GAME.Enemies
             away.y = 0f;
             away = away.sqrMagnitude > 0.0001f ? away.normalized : -transform.forward;
 
+            // Caída de verdade (na queda, ou levantando mas ainda baixa) x já de pé o bastante no levantar.
+            bool lying = IsLying;
+            bool rising = IsDown && !lying;
+
             if (health <= 0f)
             {
-                // No chão (ou levantando) não é empurrada: fica caída onde está.
-                if (!IsDown) StartKnockback(away, 1f);
+                // No chão não é empurrada: fica caída onde está (e desaba até a pose de morte). De pé no levantar morre de pé.
+                if (!lying) StartKnockback(away, 1f);
                 if (hasExtraLife && reviveSeconds > 0.05f) FakeDie();
                 else Die();
                 return true;
             }
 
-            // Caída ou levantando: só perde vida (sem nova reação nem empurrão: o corpo está no chão).
-            if (IsDown) return true;
+            // No chão: só perde vida (sem nova reação nem empurrão: uma reação de pé faria o corpo "pular" do chão).
+            if (lying) return true;
 
             // Acertada no meio do PRÓPRIO ataque, antes de acertar o jogador: o ataque sempre é interrompido com a reação (pedido do
-            // usuário), mesmo logo depois de outra reação.
+            // usuário), mesmo logo depois de outra reação. Acertada levantando (já de pé o bastante): reação curta (pedido do usuário).
             bool interruptsAttack = Current == State.Attacking && hitsThisAttack == 0;
 
-            if (Current != State.Devouring && (interruptsAttack || CanStagger()))
+            if (Current != State.Devouring && (interruptsAttack || rising || CanStagger()))
             {
                 RegisterStagger();
 
-                // Reações intercaladas: curta, queda, curta, queda...
-                bool knockdown = alternateKnockdown && knockdownSeconds > 0.05f && nextStaggerIsKnockdown;
-                nextStaggerIsKnockdown = !nextStaggerIsKnockdown;
+                // Reações intercaladas: curta, queda, curta, queda... Levantando é sempre a curta (cair de novo logo ao levantar a
+                // prenderia no chão); a próxima reação volta a ser a queda.
+                bool knockdown = !rising && alternateKnockdown && knockdownSeconds > 0.05f && nextStaggerIsKnockdown;
+                nextStaggerIsKnockdown = rising || !nextStaggerIsKnockdown;
 
                 if (knockdown)
                 {
@@ -1085,16 +1122,53 @@ namespace PROCEDURAL_GAME.Enemies
         // No chão por uma queda ou levantando (de uma queda ou da vida extra).
         private bool IsDown => Current == State.KnockedDown || Current == State.Reviving;
 
+        // No chão de verdade: caindo, deitada, ou levantando mas ainda abaixo do ponto em que fica de pé (medido pelo menu).
+        private bool IsLying => IsDown && !IsRisenEnough();
+
         /// <summary>
-        /// "Morta" caída com vida extra: assim que o Animator assenta numa pose caída (fim da queda ou começo do levantar), pede a
-        /// acomodação lenta na pose final da morte; a vida extra levanta de lá (a passagem mais parecida). Morte de verdade fica como está.
+        /// Levantando e já de pé o bastante (do ponto medido do levantar em diante, ou já saindo dele para a parada): golpes tocam a reação
+        /// curta e o golpe fatal, a morte de pé. Antes disso o corpo ainda está no chão.
+        /// </summary>
+        private bool IsRisenEnough()
+        {
+            if (!IsDown || animator == null) return false;
+
+            AnimatorStateInfo info = animator.GetCurrentAnimatorStateInfo(0);
+            int current = info.shortNameHash;
+            if (current != GetUpStateHash && current != ReviveStateHash) return false;
+
+            // Já saindo do levantar para a parada/andar: de pé (o gatilho espera o fade e sai da parada).
+            if (animator.IsInTransition(0)) return IsWalkLike(animator.GetNextAnimatorStateInfo(0).shortNameHash);
+
+            return info.normalizedTime >= (current == GetUpStateHash ? getUpRisenPhase : reviveRisenPhase);
+        }
+
+        // Para onde a pose atual está virada (graus em relação à frente do objeto), pelos lados do corpo (quadris e ombros).
+        private bool TryGetLiveFacingYaw(out float yaw)
+        {
+            yaw = 0f;
+            if (leftUpperLeg == null || rightUpperLeg == null || leftUpperArm == null || rightUpperArm == null) return false;
+
+            Vector3 lateral = rightUpperLeg.position - leftUpperLeg.position + rightUpperArm.position - leftUpperArm.position;
+            lateral = transform.InverseTransformDirection(lateral);
+            lateral.y = 0f;
+            if (lateral.sqrMagnitude < 0.0001f) return false;
+
+            yaw = Vector3.SignedAngle(Vector3.forward, Vector3.Cross(lateral, Vector3.up), Vector3.up);
+            return true;
+        }
+
+        /// <summary>
+        /// Morta caída (de verdade ou com vida extra): assim que o Animator assenta numa pose caída parada (ponto da queda, começo do levantar
+        /// ou do levantar da vida extra), pede o DESABAR lento até a pose final da morte: toda morta termina com cara de corpo largado, não
+        /// congelada no começo de um levantar. Com vida extra, levanta de lá (a passagem mais parecida).
         /// </summary>
         private void UpdateSettle()
         {
-            if (Current != State.FakeDead || !hasSettle || settleRequested || animator == null || animator.IsInTransition(0)) return;
+            if ((Current != State.FakeDead && Current != State.Dead) || !hasSettle || settleRequested || animator == null || animator.IsInTransition(0)) return;
 
             int current = animator.GetCurrentAnimatorStateInfo(0).shortNameHash;
-            if (current != DeadKnockStateHash && current != DeadGetUpStateHash) return;
+            if (current != DeadKnockStateHash && current != DeadGetUpStateHash && current != DeadReviveStateHash) return;
 
             animator.SetTrigger(SettleId);
             settleRequested = true;
@@ -1490,9 +1564,8 @@ namespace PROCEDURAL_GAME.Enemies
         private void Update()
         {
             UpdateKnockback(Time.deltaTime);
-            if (Current == State.Dead || Current == State.Devouring) return;
-
             UpdateSettle();
+            if (Current == State.Dead || Current == State.Devouring) return;
 
             // Reações temporárias acabam por relógio (o Animator sai sozinho pelo fim do clipe, no mesmo tempo). Caída "morta": ao fim do
             // tempo, levanta.
@@ -1876,14 +1949,15 @@ namespace PROCEDURAL_GAME.Enemies
             if (animator == null) return;
 
             // Tempo até estar deitada: a morte inteira; caindo (queda), o resto da queda; levantando, o desabar.
+            // De pé o bastante no levantar: morre de pé (a animação de morte inteira), como em pé.
             float untilDown = deathSeconds;
-            bool fromFloor = Current == State.KnockedDown || Current == State.Reviving;
-            if (Current == State.KnockedDown)
+            bool fromFloor = IsLying;
+            if (fromFloor && Current == State.KnockedDown)
             {
                 float elapsed = knockdownSeconds - stateTimer;
                 untilDown = elapsed < knockdownFallSeconds ? knockdownFallSeconds - elapsed : CollapseFade;
             }
-            else if (Current == State.Reviving)
+            else if (fromFloor)
             {
                 untilDown = CollapseFade;
             }
@@ -1910,7 +1984,7 @@ namespace PROCEDURAL_GAME.Enemies
 
             // DieDown só sai dos estados de chão: se a queda ainda não começou no Animator (o gatilho dela estava esperando um fade), ele
             // nunca seria usado e ela ficaria de pé parada; aí vale a morte normal.
-            if (IsDown && hasDieDown && AnimatorTargetsDownState()) animator.SetTrigger(DieDownId);
+            if (IsLying && hasDieDown && AnimatorTargetsDownState()) animator.SetTrigger(DieDownId);
             else animator.SetTrigger(DieId);
         }
 
@@ -1949,8 +2023,12 @@ namespace PROCEDURAL_GAME.Enemies
 
             StopWalking();
 
-            // Já caída ("fingindo"): a pose de morte já está na tela; não repete a animação.
-            if (Current != State.FakeDead) TriggerDeath();
+            // Já caída ("fingindo"): a pose de morte já está na tela; não repete a animação. Senão, nova morte: pode desabar de novo.
+            if (Current != State.FakeDead)
+            {
+                TriggerDeath();
+                settleRequested = false;
+            }
             Current = State.Dead;
             stateTimer = 0f;
             if (body != null) body.enabled = false;

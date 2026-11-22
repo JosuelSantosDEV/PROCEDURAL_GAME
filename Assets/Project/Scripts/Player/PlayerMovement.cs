@@ -124,6 +124,16 @@ namespace PROCEDURAL_GAME.Player
         [Tooltip("Debaixo d'água a direção segue a câmera; olhar até este ângulo (graus) para cima/baixo ainda nada reto (a câmera da 3ª pessoa já olha um pouco para baixo).")]
         [SerializeField, Range(0f, 45f)] private float underwaterPitchDeadZone = 15f;
 
+        [Header("Troncos e pedras (no ar)")]
+        [Tooltip("Apoiado SÓ numa parte íngreme de um tronco ou pedra (mais inclinada que o 'Slope Limit' do CharacterController, ou na quina), o corpo escorrega para fora com esta velocidade (m/s) e cai. O CharacterController do Unity não escorrega sozinho: ao pousar na base inclinada de uma árvore o Player ficava parado ali, erguido. O relevo do terreno não entra nisso. (Era 4 m/s e o usuário achou que deslizava devagar.)")]
+        [SerializeField, Min(0f)] private float steepSlideOutSpeed = 7f;
+
+        [Tooltip("No ar, ao bater de lado num tronco ou pedra, o embalo do pulo acaba (como uma pessoa que bate numa árvore em pleno salto): o corpo para de subir, perde o avanço e cai. Fica só este afastamento (m/s), para fora do obstáculo, para não descer raspando nele.")]
+        [SerializeField, Min(0f)] private float obstaclePushOff = 1.2f;
+
+        [Tooltip("Parte (0 a 1) da velocidade de LADO (paralela ao obstáculo) que sobra depois da batida. 0 = para tudo; o avanço CONTRA o obstáculo sempre acaba.")]
+        [SerializeField, Range(0f, 1f)] private float obstacleKeepTangent = 0.15f;
+
         [Header("Primeira pessoa")]
         [Tooltip("Parado, o corpo só gira quando a câmera passa deste ângulo (graus) em relação a ele: o 'pescoço' aguenta isso. Andando, o corpo acompanha a câmera sempre.")]
         [SerializeField, Range(10f, 120f)] private float neckLimit = 50f;
@@ -157,7 +167,6 @@ namespace PROCEDURAL_GAME.Player
         private float bedDepth;
         private Vector3 swimVelocity;
         private float diveTimer;
-        private bool leftSurface;
         private bool rolling;
         private float rollPhase;
         private float rollPlayback = 1f;
@@ -165,6 +174,20 @@ namespace PROCEDURAL_GAME.Player
         private Vector3 rollDirection;
         private Vector3 airVelocity;
         private bool airborne;
+
+        // Apoio íngreme: contatos do Move deste frame (algum apoio firme? algum íngreme de tronco/pedra?), direção para sair dele, e o
+        // resultado (apoiado só no íngreme: escorrega e não conta como chão).
+        private bool firmContact;
+        private bool steepContact;
+        private Vector3 steepAway;
+        private bool steepPerched;
+        private Vector3 steepSlideDirection;
+
+        // Batida de lado num tronco/pedra no Move deste frame (soma das normais no plano) e "já bateu neste salto" (sem controle no ar e
+        // sem rolagem no pouso, até tocar o chão).
+        private bool obstacleContact;
+        private Vector3 obstacleNormal;
+        private bool hitObstacleInAir;
 
         // No ar, a velocidade que a manete busca = a pedida × isto (o aumento do pulo em movimento; 1 nos outros casos).
         private float airSpeedScale = 1f;
@@ -281,7 +304,10 @@ namespace PROCEDURAL_GAME.Player
         public float VerticalVelocity => verticalVelocity;
 
         /// <summary>Pés no chão (resultado do último Move).</summary>
-        public bool IsGrounded => controller != null && controller.isGrounded;
+        public bool IsGrounded => controller != null && controller.isGrounded && !steepPerched;
+
+        // Chão firme: o CharacterController tocou algo embaixo e não é só uma parte íngreme de tronco/pedra.
+        private bool Grounded => controller.isGrounded && !steepPerched;
 
         private void Start()
         {
@@ -321,6 +347,7 @@ namespace PROCEDURAL_GAME.Player
             if (swimming)
             {
                 pendingActionMotion = Vector3.zero;
+                steepPerched = false;
                 UpdateSwimming();
                 SyncGroundMotion(horizontalVelocity);
                 return;
@@ -330,10 +357,20 @@ namespace PROCEDURAL_GAME.Player
             horizontalSpeed = horizontalVelocity.magnitude;
             UpdateVerticalVelocity();
 
-            // Um só Move por frame (o isGrounded do CharacterController vem dele): movimento, gravidade e o avanço da ação juntos.
+            // Um só Move por frame (o isGrounded do CharacterController vem dele): movimento, gravidade e o avanço da ação juntos. Apoiado
+            // só numa parte íngreme de tronco/pedra: escorrega para fora dela.
             Vector3 velocity = horizontalVelocity + Vector3.up * verticalVelocity;
+            if (steepPerched) velocity += steepSlideDirection * steepSlideOutSpeed;
+
+            firmContact = false;
+            steepContact = false;
+            steepAway = Vector3.zero;
+            obstacleContact = false;
+            obstacleNormal = Vector3.zero;
             controller.Move(velocity * Time.deltaTime + pendingActionMotion);
             pendingActionMotion = Vector3.zero;
+            UpdateSteepPerch();
+            UpdateObstacleHit();
 
             if (rolling)
             {
@@ -388,7 +425,7 @@ namespace PROCEDURAL_GAME.Player
 
             // No chão a velocidade é a da manete, com rampa de saída e direção que vira aos poucos (e vira o embalo se o corpo sair do
             // chão: pulo ou borda).
-            if (!airborne && controller.isGrounded)
+            if (!airborne && Grounded)
             {
                 Vector3 ground = GroundVelocity(desired);
                 airVelocity = ground;
@@ -397,8 +434,8 @@ namespace PROCEDURAL_GAME.Player
             }
 
             // No ar: o embalo continua; a manete só corrige, com aceleração limitada (mirando a velocidade aumentada do pulo em movimento).
-            // Soltar a manete não para o corpo.
-            if (move.sqrMagnitude > 0.01f && Time.deltaTime > 0f)
+            // Soltar a manete não para o corpo. Depois de bater num tronco/pedra a manete não age até o pouso: o corpo só cai.
+            if (!hitObstacleInAir && move.sqrMagnitude > 0.01f && Time.deltaTime > 0f)
             {
                 airVelocity = Vector3.MoveTowards(airVelocity, desired * airSpeedScale, airAcceleration * Time.deltaTime);
             }
@@ -500,6 +537,7 @@ namespace PROCEDURAL_GAME.Player
             swimming = false;
             submerged = false;
             airborne = false;
+            hitObstacleInAir = false;
             airVelocity = Vector3.zero;
             verticalVelocity = 0f;
             ResetJumpPhysics();
@@ -521,7 +559,6 @@ namespace PROCEDURAL_GAME.Player
             if (!submerged && pressed && CanDive)
             {
                 submerged = true;
-                leftSurface = false;
                 diveTimer = diveSeconds;
                 swimVelocity.y = -swimVerticalSpeed;
             }
@@ -539,10 +576,12 @@ namespace PROCEDURAL_GAME.Player
                 else if (diveTimer > 0f) target.y = Mathf.Min(target.y, -swimVerticalSpeed); // impulso do mergulho
                 else if (move.sqrMagnitude < 0.01f) target.y = buoyancy;
 
-                // Volta à superfície ao chegar à altura de boiar subindo, mas só depois de ter afundado de verdade (senão o mergulho
-                // se desfazia no primeiro frame).
-                if (FeetY < surfaceFeet - floatDepth * 0.25f) leftSurface = true;
-                if (leftSurface && FeetY >= surfaceFeet - 0.05f && target.y >= 0f) submerged = false;
+                // Volta à superfície ao chegar à altura de boiar SUBINDO (velocidade real para cima: no começo do mergulho ela é para baixo,
+                // então o mergulho não se desfaz no 1º frame). A 1ª versão exigia ter afundado ~0,7 m antes: apertar "Subir" logo depois de
+                // mergulhar invertia o corpo antes disso, o mergulho nunca se desfazia e o corpo subia sem parar acima da água, até sair do
+                // lago. Por garantia, pés acima da altura de boiar = nunca "mergulhado".
+                bool atSurface = FeetY >= surfaceFeet - 0.05f && swimVelocity.y >= 0f && target.y >= 0f;
+                if (atSurface || FeetY > surfaceFeet + 0.25f) submerged = false;
             }
             else
             {
@@ -679,8 +718,8 @@ namespace PROCEDURAL_GAME.Player
 
         private void UpdateVerticalVelocity()
         {
-            // isGrounded reflete o resultado do Move do frame anterior.
-            bool isGrounded = controller.isGrounded;
+            // isGrounded reflete o resultado do Move do frame anterior. Apoiado só numa parte íngreme não é chão (não pula, não "gruda").
+            bool isGrounded = Grounded;
 
             if (isGrounded && verticalVelocity < 0f)
             {
@@ -688,12 +727,15 @@ namespace PROCEDURAL_GAME.Player
                 ResetJumpPhysics();
                 airborne = false;
 
-                // Pousou de um pulo em movimento: rola. Trocou para a 1ª pessoa no ar: pousa normal.
+                // Pousou de um pulo em movimento: rola. Trocou para a 1ª pessoa no ar ou bateu num tronco/pedra no salto: pousa normal (o
+                // Animator sai da pose no ar para andar/parado, como num pouso comum).
                 if (rollArmed)
                 {
                     rollArmed = false;
-                    if (CanRoll && !ActionLocked) StartRoll();
+                    if (CanRoll && !ActionLocked && !hitObstacleInAir) StartRoll();
                 }
+
+                hitObstacleInAir = false;
             }
 
             // O pedido de pulo vale só neste frame.
@@ -734,6 +776,84 @@ namespace PROCEDURAL_GAME.Player
             }
 
             verticalVelocity += activeGravity * Time.deltaTime;
+
+            // Escorregando de um apoio íngreme a queda não acumula velocidade enquanto o corpo ainda está encostado nele (no CharacterController
+            // ela ficaria somando parada e o corpo despencaria de uma vez ao sair).
+            if (steepPerched) verticalVelocity = Mathf.Max(verticalVelocity, -steepSlideOutSpeed);
+        }
+
+        /// <summary>
+        /// Contatos do Move (chamado pelo CharacterController).
+        /// (1) Batida em tronco/pedra (qualquer altura da cápsula, superfície mais inclinada que o 'Slope Limit', fora o terreno): soma a
+        /// normal no plano, para o embalo do salto acabar (<see cref="UpdateObstacleHit"/>).
+        /// (2) Calota de BAIXO da cápsula (o que apoia o corpo): apoio firme = superfície dentro do 'Slope Limit' ou o terreno; apoio
+        /// íngreme = parte inclinada (ou quina) de um tronco ou pedra. Direção para sair = do ponto de contato para o eixo da cápsula, no plano.
+        /// </summary>
+        private void OnControllerColliderHit(ControllerColliderHit hit)
+        {
+            bool steep = hit.normal.y < Mathf.Cos(controller.slopeLimit * Mathf.Deg2Rad);
+            bool terrain = steep && hit.collider.TryGetComponent(out TerrainSurface _);
+
+            Vector3 away = new Vector3(transform.position.x - hit.point.x, 0f, transform.position.z - hit.point.z);
+            if (away.sqrMagnitude < 0.0001f) away = new Vector3(hit.normal.x, 0f, hit.normal.z);
+
+            if (steep && !terrain)
+            {
+                Vector3 side = new Vector3(hit.normal.x, 0f, hit.normal.z);
+                if (side.sqrMagnitude < 0.0001f) side = away;
+                if (side.sqrMagnitude > 0.0001f)
+                {
+                    obstacleContact = true;
+                    obstacleNormal += side.normalized;
+                }
+            }
+
+            float bottomSphereY = transform.position.y + controller.center.y - controller.height * 0.5f + controller.radius;
+            if (hit.point.y > bottomSphereY) return;
+
+            if (!steep || terrain)
+            {
+                firmContact = true;
+                return;
+            }
+
+            steepContact = true;
+            if (away.sqrMagnitude > 0.0001f) steepAway += away.normalized;
+        }
+
+        /// <summary>
+        /// Batida de lado num tronco ou pedra FORA DO CHÃO (salto, queda de borda, ou apoiado só no íngreme): o embalo acaba, como numa
+        /// pessoa que bate numa árvore em pleno salto. O avanço contra o obstáculo zera, o de lado cai a <see cref="obstacleKeepTangent"/>,
+        /// sobra um afastamento de <see cref="obstaclePushOff"/> para fora, a subida para (a queda começa na hora) e, até o pouso, a manete
+        /// não corrige o ar e o pulo em movimento não rola. Andando no chão contra um tronco nada muda. Repete a cada frame de contato.
+        /// </summary>
+        private void UpdateObstacleHit()
+        {
+            if (!obstacleContact || rolling) return;
+
+            // Sem pulo, só vale caindo de verdade (borda, apoio íngreme): andando encostado numa pedra o isGrounded pisca por um frame em
+            // terreno irregular, e isso não pode cortar o passo.
+            if (!airborne && (Grounded || verticalVelocity > groundedStickVelocity - 2f)) return;
+
+            Vector3 normal = obstacleNormal.normalized;
+            if (normal.sqrMagnitude < 0.5f) return;
+
+            Vector3 velocity = new Vector3(airVelocity.x, 0f, airVelocity.z);
+            float into = Vector3.Dot(velocity, normal);
+            if (into < 0f) velocity -= normal * into;
+
+            airVelocity = velocity * obstacleKeepTangent + normal * obstaclePushOff;
+            airSpeedScale = 1f;
+            airborne = true;
+            hitObstacleInAir = true;
+            if (verticalVelocity > 0f) verticalVelocity = 0f;
+        }
+
+        // Depois do Move: apoiado SÓ em partes íngremes (nenhum apoio firme) = escorrega para fora no próximo frame.
+        private void UpdateSteepPerch()
+        {
+            steepPerched = controller.isGrounded && steepContact && !firmContact && steepAway.sqrMagnitude > 0.0001f;
+            if (steepPerched) steepSlideDirection = steepAway.normalized;
         }
 
         // Pulo parado: também sai do lugar, para a frente do corpo, mais curto que o pulo em movimento.

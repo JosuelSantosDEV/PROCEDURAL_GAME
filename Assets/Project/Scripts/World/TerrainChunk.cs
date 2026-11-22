@@ -26,7 +26,7 @@ namespace PROCEDURAL_GAME.World
 
         public TerrainChunk(Transform parent, Material material, Material waterMaterial = null)
         {
-            gameObject = new GameObject("Chunk", typeof(MeshFilter), typeof(MeshRenderer), typeof(MeshCollider));
+            gameObject = new GameObject("Chunk", typeof(MeshFilter), typeof(MeshRenderer), typeof(MeshCollider), typeof(TerrainSurface));
             gameObject.transform.SetParent(parent, false);
 
             mesh = new Mesh { name = "ChunkMesh" };

@@ -169,6 +169,9 @@ MonoBehaviour:
   - from: DeadGetUp
     to: Death
     yaw: 139.70004
+  - from: DeadRevive
+    to: Death
+    yaw: -43.400024
   - from: GetUp
     to: Idle
     yaw: 27.665506
@@ -177,6 +180,10 @@ MonoBehaviour:
     yaw: 22.935339
   hasExtraLife: 0
   settleSeconds: 0.8
+  getUpRisenPhase: 0.6333333
+  reviveRisenPhase: 1
+  hitStartYaw: 14.171935
+  deathStartYaw: 18.55174
   fakeDeathSeconds: {x: 2.5, y: 4.5}
   reviveHealthFraction: 0.6
   reviveSeconds: 3.1000001
