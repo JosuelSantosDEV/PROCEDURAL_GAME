@@ -124,11 +124,11 @@ namespace PROCEDURAL_GAME.Player
         [Tooltip("Debaixo d'água a direção segue a câmera; olhar até este ângulo (graus) para cima/baixo ainda nada reto (a câmera da 3ª pessoa já olha um pouco para baixo).")]
         [SerializeField, Range(0f, 45f)] private float underwaterPitchDeadZone = 15f;
 
-        [Header("Troncos e pedras (no ar)")]
-        [Tooltip("Apoiado SÓ numa parte íngreme de um tronco ou pedra (mais inclinada que o 'Slope Limit' do CharacterController, ou na quina), o corpo escorrega para fora com esta velocidade (m/s) e cai. O CharacterController do Unity não escorrega sozinho: ao pousar na base inclinada de uma árvore o Player ficava parado ali, erguido. O relevo do terreno não entra nisso. (Era 4 m/s e o usuário achou que deslizava devagar.)")]
+        [Header("Troncos (pedras e terreno são chão firme: WalkableSurface)")]
+        [Tooltip("Apoiado SÓ numa parte íngreme de um tronco (mais inclinada que o 'Slope Limit' do CharacterController, ou na quina), o corpo escorrega para fora com esta velocidade (m/s) e cai. O CharacterController do Unity não escorrega sozinho: ao pousar na base inclinada de uma árvore o Player ficava parado ali, erguido. Terreno e pedras (WalkableSurface) não entram nisso: em cima de uma pedra ele fica. (Era 4 m/s e o usuário achou que deslizava devagar.)")]
         [SerializeField, Min(0f)] private float steepSlideOutSpeed = 7f;
 
-        [Tooltip("No ar, ao bater de lado num tronco ou pedra, o embalo do pulo acaba (como uma pessoa que bate numa árvore em pleno salto): o corpo para de subir, perde o avanço e cai. Fica só este afastamento (m/s), para fora do obstáculo, para não descer raspando nele.")]
+        [Tooltip("No ar, ao bater de lado num tronco, o embalo do pulo acaba (como uma pessoa que bate numa árvore em pleno salto): o corpo para de subir, perde o avanço e cai. Fica só este afastamento (m/s), para fora do obstáculo, para não descer raspando nele.")]
         [SerializeField, Min(0f)] private float obstaclePushOff = 1.2f;
 
         [Tooltip("Parte (0 a 1) da velocidade de LADO (paralela ao obstáculo) que sobra depois da batida. 0 = para tudo; o avanço CONTRA o obstáculo sempre acaba.")]
@@ -175,7 +175,7 @@ namespace PROCEDURAL_GAME.Player
         private Vector3 airVelocity;
         private bool airborne;
 
-        // Apoio íngreme: contatos do Move deste frame (algum apoio firme? algum íngreme de tronco/pedra?), direção para sair dele, e o
+        // Apoio íngreme: contatos do Move deste frame (algum apoio firme? algum íngreme de tronco?), direção para sair dele, e o
         // resultado (apoiado só no íngreme: escorrega e não conta como chão).
         private bool firmContact;
         private bool steepContact;
@@ -183,7 +183,7 @@ namespace PROCEDURAL_GAME.Player
         private bool steepPerched;
         private Vector3 steepSlideDirection;
 
-        // Batida de lado num tronco/pedra no Move deste frame (soma das normais no plano) e "já bateu neste salto" (sem controle no ar e
+        // Batida de lado num tronco no Move deste frame (soma das normais no plano) e "já bateu neste salto" (sem controle no ar e
         // sem rolagem no pouso, até tocar o chão).
         private bool obstacleContact;
         private Vector3 obstacleNormal;
@@ -306,7 +306,7 @@ namespace PROCEDURAL_GAME.Player
         /// <summary>Pés no chão (resultado do último Move).</summary>
         public bool IsGrounded => controller != null && controller.isGrounded && !steepPerched;
 
-        // Chão firme: o CharacterController tocou algo embaixo e não é só uma parte íngreme de tronco/pedra.
+        // Chão firme: o CharacterController tocou algo embaixo e não é só uma parte íngreme de tronco.
         private bool Grounded => controller.isGrounded && !steepPerched;
 
         private void Start()
@@ -358,7 +358,7 @@ namespace PROCEDURAL_GAME.Player
             UpdateVerticalVelocity();
 
             // Um só Move por frame (o isGrounded do CharacterController vem dele): movimento, gravidade e o avanço da ação juntos. Apoiado
-            // só numa parte íngreme de tronco/pedra: escorrega para fora dela.
+            // só numa parte íngreme de tronco: escorrega para fora dela.
             Vector3 velocity = horizontalVelocity + Vector3.up * verticalVelocity;
             if (steepPerched) velocity += steepSlideDirection * steepSlideOutSpeed;
 
@@ -434,7 +434,7 @@ namespace PROCEDURAL_GAME.Player
             }
 
             // No ar: o embalo continua; a manete só corrige, com aceleração limitada (mirando a velocidade aumentada do pulo em movimento).
-            // Soltar a manete não para o corpo. Depois de bater num tronco/pedra a manete não age até o pouso: o corpo só cai.
+            // Soltar a manete não para o corpo. Depois de bater num tronco a manete não age até o pouso: o corpo só cai.
             if (!hitObstacleInAir && move.sqrMagnitude > 0.01f && Time.deltaTime > 0f)
             {
                 airVelocity = Vector3.MoveTowards(airVelocity, desired * airSpeedScale, airAcceleration * Time.deltaTime);
@@ -727,7 +727,7 @@ namespace PROCEDURAL_GAME.Player
                 ResetJumpPhysics();
                 airborne = false;
 
-                // Pousou de um pulo em movimento: rola. Trocou para a 1ª pessoa no ar ou bateu num tronco/pedra no salto: pousa normal (o
+                // Pousou de um pulo em movimento: rola. Trocou para a 1ª pessoa no ar ou bateu num tronco no salto: pousa normal (o
                 // Animator sai da pose no ar para andar/parado, como num pouso comum).
                 if (rollArmed)
                 {
@@ -784,20 +784,20 @@ namespace PROCEDURAL_GAME.Player
 
         /// <summary>
         /// Contatos do Move (chamado pelo CharacterController).
-        /// (1) Batida em tronco/pedra (qualquer altura da cápsula, superfície mais inclinada que o 'Slope Limit', fora o terreno): soma a
-        /// normal no plano, para o embalo do salto acabar (<see cref="UpdateObstacleHit"/>).
-        /// (2) Calota de BAIXO da cápsula (o que apoia o corpo): apoio firme = superfície dentro do 'Slope Limit' ou o terreno; apoio
-        /// íngreme = parte inclinada (ou quina) de um tronco ou pedra. Direção para sair = do ponto de contato para o eixo da cápsula, no plano.
+        /// (1) Batida em tronco (qualquer altura da cápsula, superfície mais inclinada que o 'Slope Limit', fora o chão firme = terreno e
+        /// pedras, marcados com WalkableSurface): soma a normal no plano, para o embalo do salto acabar (<see cref="UpdateObstacleHit"/>).
+        /// (2) Calota de BAIXO da cápsula (o que apoia o corpo): apoio firme = superfície dentro do 'Slope Limit' ou chão firme; apoio
+        /// íngreme = parte inclinada (ou quina) de um tronco. Direção para sair = do ponto de contato para o eixo da cápsula, no plano.
         /// </summary>
         private void OnControllerColliderHit(ControllerColliderHit hit)
         {
             bool steep = hit.normal.y < Mathf.Cos(controller.slopeLimit * Mathf.Deg2Rad);
-            bool terrain = steep && hit.collider.TryGetComponent(out TerrainSurface _);
+            bool firmSurface = steep && hit.collider.TryGetComponent(out WalkableSurface _);
 
             Vector3 away = new Vector3(transform.position.x - hit.point.x, 0f, transform.position.z - hit.point.z);
             if (away.sqrMagnitude < 0.0001f) away = new Vector3(hit.normal.x, 0f, hit.normal.z);
 
-            if (steep && !terrain)
+            if (steep && !firmSurface)
             {
                 Vector3 side = new Vector3(hit.normal.x, 0f, hit.normal.z);
                 if (side.sqrMagnitude < 0.0001f) side = away;
@@ -811,7 +811,7 @@ namespace PROCEDURAL_GAME.Player
             float bottomSphereY = transform.position.y + controller.center.y - controller.height * 0.5f + controller.radius;
             if (hit.point.y > bottomSphereY) return;
 
-            if (!steep || terrain)
+            if (!steep || firmSurface)
             {
                 firmContact = true;
                 return;
@@ -822,7 +822,7 @@ namespace PROCEDURAL_GAME.Player
         }
 
         /// <summary>
-        /// Batida de lado num tronco ou pedra FORA DO CHÃO (salto, queda de borda, ou apoiado só no íngreme): o embalo acaba, como numa
+        /// Batida de lado num tronco FORA DO CHÃO (salto, queda de borda, ou apoiado só no íngreme): o embalo acaba, como numa
         /// pessoa que bate numa árvore em pleno salto. O avanço contra o obstáculo zera, o de lado cai a <see cref="obstacleKeepTangent"/>,
         /// sobra um afastamento de <see cref="obstaclePushOff"/> para fora, a subida para (a queda começa na hora) e, até o pouso, a manete
         /// não corrige o ar e o pulo em movimento não rola. Andando no chão contra um tronco nada muda. Repete a cada frame de contato.
@@ -831,7 +831,7 @@ namespace PROCEDURAL_GAME.Player
         {
             if (!obstacleContact || rolling) return;
 
-            // Sem pulo, só vale caindo de verdade (borda, apoio íngreme): andando encostado numa pedra o isGrounded pisca por um frame em
+            // Sem pulo, só vale caindo de verdade (borda, apoio íngreme): andando encostado num tronco o isGrounded pisca por um frame em
             // terreno irregular, e isso não pode cortar o passo.
             if (!airborne && (Grounded || verticalVelocity > groundedStickVelocity - 2f)) return;
 

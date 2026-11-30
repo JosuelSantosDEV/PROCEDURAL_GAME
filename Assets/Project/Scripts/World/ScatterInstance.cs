@@ -23,6 +23,12 @@ namespace PROCEDURAL_GAME.World
         /// </summary>
         public const string TrunkColliderName = "TrunkCollider";
 
+        /// <summary>
+        /// Nome do filho com o MeshCollider (não convexo) de malha simplificada que o menu Rocks > Build Optimized Rocks deixa nas pedras.
+        /// Vale nos perfis com colisão <see cref="ScatterCollision.Mesh"/>.
+        /// </summary>
+        public const string CollisionMeshName = "CollisionMesh";
+
         private readonly GameObject gameObject;
         private readonly Transform transform;
         private readonly Vector3 baseScale;
@@ -40,8 +46,8 @@ namespace PROCEDURAL_GAME.World
         // Centro do tronco no espaço local da raiz (só x e z importam). Zero = o pivô do prefab já é o tronco.
         private Vector3 trunkCenter;
 
-        // Colisor de malha do tronco vindo do prefab (null = usa a cápsula).
-        private MeshCollider trunkMeshCollider;
+        // Colisor de malha vindo do prefab: o do tronco (perfis Trunk) ou o da pedra (perfis Mesh). Null = colisor simples.
+        private MeshCollider meshCollider;
 
         public ScatterProfile Profile { get; }
         public GameObject Prefab { get; }
@@ -71,19 +77,19 @@ namespace PROCEDURAL_GAME.World
                 Object.DestroyImmediate(trunkMarker.gameObject);
             }
 
-            // Colisor de malha do tronco: fica no lugar da cápsula (só em perfis com colisão de tronco; nos demais é descartado).
-            MeshCollider trunkMesh = null;
-            Transform trunkColliderChild = transform.Find(TrunkColliderName);
-            if (trunkColliderChild != null) trunkMesh = trunkColliderChild.GetComponent<MeshCollider>();
-            if (trunkMesh != null && profile.collision != ScatterCollision.Trunk) trunkMesh = null;
-            trunkMeshCollider = trunkMesh;
+            // Colisor de malha do prefab: o do tronco fica no lugar da cápsula (perfis Trunk) e o da pedra no lugar da caixa (perfis Mesh);
+            // nos demais é descartado.
+            string keptName = profile.collision == ScatterCollision.Trunk ? TrunkColliderName
+                : profile.collision == ScatterCollision.Mesh ? CollisionMeshName : null;
+            Transform keptChild = keptName != null ? transform.Find(keptName) : null;
+            meshCollider = keptChild != null ? keptChild.GetComponent<MeshCollider>() : null;
 
             // DestroyImmediate de propósito: Destroy só age no fim do frame, e a instância é ativada no mesmo frame
             // em que nasce, então o colisor convexo original seria calculado antes de sumir. É seguro aqui porque
             // mexemos numa cópia inativa nossa, nunca no asset do prefab.
             foreach (Collider original in gameObject.GetComponentsInChildren<Collider>(true))
             {
-                if (original != trunkMeshCollider) Object.DestroyImmediate(original);
+                if (original != meshCollider) Object.DestroyImmediate(original);
             }
 
             renderers = gameObject.GetComponentsInChildren<Renderer>(true);
@@ -162,17 +168,26 @@ namespace PROCEDURAL_GAME.World
         private Collider AddCollider(ScatterProfile profile)
         {
             if (profile.collision == ScatterCollision.None) return null;
-            if (trunkMeshCollider != null) return trunkMeshCollider;
+
+            // Pedras (malha ou caixa) são CHÃO FIRME para o Player: fica em cima, sobe rampas, sem a regra de escorregar dos troncos.
+            bool walkable = profile.collision == ScatterCollision.Mesh || profile.collision == ScatterCollision.Box;
+
+            if (meshCollider != null)
+            {
+                if (walkable) meshCollider.gameObject.AddComponent<WalkableSurface>();
+                return meshCollider;
+            }
 
             Bounds bounds = GetLocalBounds();
             if (bounds.size == Vector3.zero) return null;
 
-            if (profile.collision == ScatterCollision.Box)
+            if (walkable)
             {
                 BoxCollider box = gameObject.AddComponent<BoxCollider>();
                 box.center = bounds.center;
                 // 80%: pedras são arredondadas, a caixa cheia deixaria "paredes invisíveis" nos cantos.
                 box.size = bounds.size * 0.8f;
+                gameObject.AddComponent<WalkableSurface>();
                 return box;
             }
 

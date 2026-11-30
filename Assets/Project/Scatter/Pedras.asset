@@ -12,28 +12,43 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 5f2710e03e9c872408b42f6176877f10, type: 3}
   m_Name: Pedras
   m_EditorClassIdentifier: 
+  pickupKind: 0
+  essential: 0
   prefabs:
-  - {fileID: 8025208051326342902, guid: 1472b24bc247bbf419e0a50a802da085, type: 3}
-  - {fileID: 804577501927150747, guid: e96725bcafcd633479627ffe629d4b1d, type: 3}
-  - {fileID: 2163856231507138439, guid: 494cecf71362af64f9f6dd8b657c619c, type: 3}
-  - {fileID: 2245152065503751760, guid: 4d95095eafec7b74ebbd938669290339, type: 3}
-  - {fileID: 178657432713521969, guid: d98691ffb222c8c4589647df8bad2163, type: 3}
-  - {fileID: 5121512815615499271, guid: 9ddda69a3c0cb144cab3ae45534f3ac4, type: 3}
+  - {fileID: 6876708397561839849, guid: e12f0d873f361e94eb3e675d07b64f54, type: 3}
+  - {fileID: 1444064846120520022, guid: 7518719502058c64eb77151a7c945db4, type: 3}
+  - {fileID: 8070205815625532110, guid: ee2f5a669c71a874fae862ad74203646, type: 3}
+  - {fileID: 6099219802126907301, guid: d099f999533a04648901bca3ce5b5b64, type: 3}
+  - {fileID: 1144782235478962268, guid: cfa3e7b90df9e9042864abbcd62f4c71, type: 3}
+  - {fileID: 2218087552802982237, guid: 5257f551467f6234c90aed3f94bee248, type: 3}
   groups: []
   salt: 23
   categoryId: rocks
   category: Rochas
   attemptsPerChunk: 8
   minSpacing: 3
+  spacingByDensity: 0
+  spacingJitter: 0.15
+  zoneSource: {fileID: 0}
+  zones: []
+  zoneSize: 160
+  mixByPreference: 0
+  lowForestShares: {x: 0.5, y: 0.3, z: 0.2}
+  highForestShares: {x: 0.35, y: 0.35, z: 0.3}
+  forestMixSize: 180
+  forestMixContrast: 3
+  forestMixBias: 0
   clustering: 0.4
   clusterSize: 45
   maxSlope: 50
   minHeight: 0
   maxHeight: 1
+  lakeBand: 0
+  lakeBedDepth: {x: 2, y: 100}
   minScale: 0.8
   maxScale: 1.6
   alignToSurface: 0.6
   sinkDepth: 0.15
   castShadowsFromLevel: 2
-  collision: 2
+  collision: 3
   trunkRadius: 0.35

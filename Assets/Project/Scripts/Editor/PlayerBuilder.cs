@@ -122,7 +122,10 @@ namespace PROCEDURAL_GAME.EditorTools
         private const float BaseControllerHeight = 2f;
         // Cápsula esbelta (era 0,5, larga demais para um corpo humano): raio ≈ meia largura dos ombros + folga.
         private const float BaseControllerRadius = 0.3f;
-        private const float BaseStepOffset = 0.3f;
+        // Degrau que o corpo sobe andando (0,9 m na escala 2x; era 0,3 = 0,6 m): pedras baixas se passam por cima, sem pular.
+        private const float BaseStepOffset = 0.45f;
+        // Rampa máxima que se sobe andando (graus; o padrão do CharacterController é 45): com folga, lados de pedra de ~45° se sobem.
+        private const float WalkableSlopeLimit = 50f;
         private const float BaseSkinWidth = 0.03f;
         private const float BaseEyeHeight = 0.6f;
         private const float BasePivotHeight = 1.2f;
@@ -419,6 +422,7 @@ namespace PROCEDURAL_GAME.EditorTools
                 body.height = BaseControllerHeight * PlayerScale;
                 body.radius = BaseControllerRadius * PlayerScale;
                 body.stepOffset = BaseStepOffset * PlayerScale;
+                body.slopeLimit = WalkableSlopeLimit;
                 body.skinWidth = BaseSkinWidth * PlayerScale;
                 body.center = Vector3.zero;
                 EditorUtility.SetDirty(body);

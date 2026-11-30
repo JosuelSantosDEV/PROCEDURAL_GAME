@@ -130,6 +130,10 @@ namespace PROCEDURAL_GAME.EditorTools
             EnsureCategory(rocks, "rocks", "Rochas");
             EnsureCategory(sparseRocks, "rocks", "Rochas");
 
+            // Perfis ainda com as pedras originais do pacote (colisão por caixa) passam para as otimizadas (Rocks > Build Optimized Rocks).
+            RockOptimizer.MigrateProfile(rocks);
+            RockOptimizer.MigrateProfile(sparseRocks);
+
             // Sombras: árvores projetam a partir da qualidade Baixa; pedras só da Média; arbustos nunca (são muitos e pequenos).
             // Só preenche se ainda não definido (-1): o que você ajustou no Inspector fica.
             EnsureShadowLevel(deadTrees, PerformanceSettings.ShadowLow);
@@ -615,8 +619,10 @@ namespace PROCEDURAL_GAME.EditorTools
 
         private static void ConfigureRocks(ScatterProfile profile, int attempts, int salt)
         {
-            // Sem as versões com musgo por enquanto: o dobro de materiais para o mesmo formato.
-            profile.prefabs = FindPrefabs(name => !name.Contains("Moss"), RocksFolder);
+            // Pedras otimizadas (LOD + colisor por malha, menu Rocks > Build Optimized Rocks) se já existem; senão as do pacote, sem as
+            // versões com musgo (o dobro de materiais para o mesmo formato).
+            GameObject[] optimized = RockOptimizer.FindOptimizedPrefabs();
+            profile.prefabs = optimized.Length > 0 ? optimized : FindPrefabs(name => !name.Contains("Moss"), RocksFolder);
             profile.salt = salt;
             profile.attemptsPerChunk = attempts;
             profile.minSpacing = 3f;
@@ -627,7 +633,7 @@ namespace PROCEDURAL_GAME.EditorTools
             profile.maxScale = 1.6f;
             profile.alignToSurface = 0.6f;
             profile.sinkDepth = 0.15f;
-            profile.collision = ScatterCollision.Box;
+            profile.collision = optimized.Length > 0 ? ScatterCollision.Mesh : ScatterCollision.Box;
         }
 
         private static ScatterProfile GetOrCreate(string profileName, Action<ScatterProfile> configure)

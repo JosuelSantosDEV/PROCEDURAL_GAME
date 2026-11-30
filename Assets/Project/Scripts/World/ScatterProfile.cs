@@ -8,7 +8,8 @@ namespace PROCEDURAL_GAME.World
     {
         [Tooltip("Sem colisão: o Player atravessa. Mais barato.")] None,
         [Tooltip("Cápsula fina de tronco (árvores): só o tronco bloqueia, a copa não.")] Trunk,
-        [Tooltip("Caixa ao redor do objeto (pedras).")] Box
+        [Tooltip("Caixa ao redor do objeto (pedras sem malha de colisão). Chão firme: o Player fica em cima.")] Box,
+        [Tooltip("Malha de colisão simplificada que vem no prefab (filho 'CollisionMesh', gerado pelo menu Rocks > Build Optimized Rocks). Chão firme: o Player sobe rampas até o 'Slope Limit', passa degraus baixos e fica em cima. Sem o filho, usa a caixa.")] Mesh
     }
 
     /// <summary>Papel do objeto nas faixas em volta dos lagos (ver <see cref="LakeSettings"/>). Só vale em biomas com lagos.</summary>

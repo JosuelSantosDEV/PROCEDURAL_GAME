@@ -1792,7 +1792,9 @@ namespace PROCEDURAL_GAME.Enemies
                 if (hit.distance <= 0f) continue;
                 if (hit.collider == body || hit.collider.transform.IsChildOf(transform)) continue;
                 if (ignoredCollider != null && hit.collider == ignoredCollider) continue;
-                if (hit.normal.y > GroundNormalY) continue;
+                // Rampa do TERRENO não é parede (a altura vem do relevo). Pedras e troncos sempre são obstáculo, mesmo nas partes pouco
+                // inclinadas: com o colisor por malha das pedras, o topo suave de uma pedra baixa seria "chão" e ela entraria na pedra.
+                if (hit.normal.y > GroundNormalY && IsTerrain(hit.collider)) continue;
                 if (hit.distance >= best) continue;
 
                 best = hit.distance;
@@ -1801,6 +1803,11 @@ namespace PROCEDURAL_GAME.Enemies
             }
 
             return found;
+        }
+
+        private static bool IsTerrain(Collider collider)
+        {
+            return collider.TryGetComponent(out WalkableSurface surface) && surface.IsTerrain;
         }
 
         /// <summary>Verdadeiro se (x, z) está na água ou perto demais da margem para um zumbi.</summary>
