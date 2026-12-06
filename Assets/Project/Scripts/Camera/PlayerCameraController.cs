@@ -133,6 +133,11 @@ namespace PROCEDURAL_GAME.CameraControl
         private float headFollow;
         private float headFollowUntil;
 
+        // Mira assistida (1ª pessoa): giro da câmera até o alvo do golpe, em pouco tempo, somado ao que o dedo fizer.
+        private float assistYaw;
+        private float assistSpeed;
+        private float assistUntil;
+
         // Subida da câmera na morte por inimigo: progresso, ponto de partida e o quadril do corpo caído (centro da cena).
         private PlayerActions playerActions;
         private Transform corpseHips;
@@ -143,6 +148,20 @@ namespace PROCEDURAL_GAME.CameraControl
         private float craneProgress;
 
         public CameraMode Mode => mode;
+
+        /// <summary>
+        /// Mira assistida do golpe: gira a câmera (só o olhar horizontal) até <paramref name="targetYaw"/> em <paramref name="seconds"/>, com
+        /// velocidade constante. Usado em 1ª pessoa, onde o corpo acompanha a câmera; o dedo continua girando junto.
+        /// </summary>
+        public void TurnTowardsYaw(float targetYaw, float seconds)
+        {
+            float angle = Mathf.Abs(Mathf.DeltaAngle(yaw, targetYaw));
+            if (angle < 0.1f) return;
+
+            assistYaw = targetYaw;
+            assistSpeed = angle / Mathf.Max(0.02f, seconds);
+            assistUntil = Time.time + seconds + 0.05f;
+        }
 
         /// <summary>Distância normal da câmera em 3ª pessoa (m). Mudar em jogo vale na hora (a ferramenta DEV usa para calibrar).</summary>
         public float ThirdPersonDistance
@@ -272,6 +291,8 @@ namespace PROCEDURAL_GAME.CameraControl
         {
             if (craning) UpdateCrane();
             else ApplyLookInput();
+
+            if (!craning && Time.time < assistUntil) yaw = Mathf.MoveTowardsAngle(yaw, assistYaw, assistSpeed * Time.deltaTime);
 
             Quaternion rotation = Quaternion.Euler(pitch, yaw, 0f);
 

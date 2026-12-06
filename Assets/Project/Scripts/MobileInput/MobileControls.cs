@@ -25,6 +25,7 @@ namespace PROCEDURAL_GAME.MobileInput
         [SerializeField] private TouchButton toggleCameraButton;
         [SerializeField] private TouchButton attackButton;
         [SerializeField] private TouchButton flashlightButton;
+        [SerializeField] private TouchButton weaponButton;
 
         private CanvasGroup canvasGroup;
         private Image joystickBase;
@@ -50,6 +51,16 @@ namespace PROCEDURAL_GAME.MobileInput
         public bool ToggleCameraPressed => toggleCameraButton != null && toggleCameraButton.WasPressedThisFrame;
 
         public bool FlashlightPressed => flashlightButton != null && flashlightButton.WasPressedThisFrame;
+
+        public bool WeaponPressed => weaponButton != null && weaponButton.WasPressedThisFrame;
+
+        /// <summary>Botão da arma: aceso com a arma na mão; apagado sem arma.</summary>
+        public void SetWeapon(bool armed, bool available)
+        {
+            if (weaponButton == null) return;
+            weaponButton.SetToggled(armed);
+            weaponButton.SetDimmed(!available);
+        }
 
         /// <summary>Botão da lanterna aceso (ligada) ou não.</summary>
         public void SetFlashlight(bool on)

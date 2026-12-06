@@ -175,6 +175,11 @@ namespace PROCEDURAL_GAME.Player
         private Vector3 airVelocity;
         private bool airborne;
 
+        // Mira assistida do golpe: direção e velocidade de giro (ver SetActionFacing).
+        private bool hasActionFacing;
+        private Quaternion actionFacing;
+        private float actionFacingSpeed;
+
         // Apoio íngreme: contatos do Move deste frame (algum apoio firme? algum íngreme de tronco?), direção para sair dele, e o
         // resultado (apoiado só no íngreme: escorrega e não conta como chão).
         private bool firmContact;
@@ -232,6 +237,28 @@ namespace PROCEDURAL_GAME.Player
         /// os ataques, para o jogador mudar a direção do golpe; coletar e morrer continuam presos.
         /// </summary>
         public bool TurnWhileLocked { get; set; }
+
+        /// <summary>
+        /// Mira assistida do golpe (PlayerActions): com <see cref="ActionLocked"/>, o corpo vira para esta direção a
+        /// <paramref name="degreesPerSecond"/>, mesmo nos golpes que não deixam girar. Vale até <see cref="ClearActionFacing"/>.
+        /// </summary>
+        public void SetActionFacing(Vector3 direction, float degreesPerSecond)
+        {
+            direction.y = 0f;
+            if (direction.sqrMagnitude < 1e-6f) return;
+
+            actionFacing = Quaternion.LookRotation(direction.normalized);
+            actionFacingSpeed = Mathf.Max(1f, degreesPerSecond);
+            hasActionFacing = true;
+        }
+
+        public void ClearActionFacing() => hasActionFacing = false;
+
+        /// <summary>Direção que a manete aponta, no mundo (relativa à câmera, no plano; comprimento = inclinação, 0 a 1).</summary>
+        public Vector3 StickDirection => Vector3.ClampMagnitude(ToCameraSpace(input.Move), 1f);
+
+        /// <summary>Câmera que define o que é "frente".</summary>
+        public Transform CameraTransform => cameraTransform;
 
         /// <summary>Sem energia: o pedido de correr é ignorado (quem liga é o PlayerStats).</summary>
         public bool SprintBlocked { get; set; }
@@ -383,7 +410,8 @@ namespace PROCEDURAL_GAME.Player
             {
                 turningToCamera = false;
                 turnInPlace = 0;
-                if (TurnWhileLocked) RotateDuringAction();
+                if (hasActionFacing) transform.rotation = Quaternion.RotateTowards(transform.rotation, actionFacing, actionFacingSpeed * Time.deltaTime);
+                else if (TurnWhileLocked) RotateDuringAction();
             }
             else if (FaceCamera && cameraTransform != null)
             {

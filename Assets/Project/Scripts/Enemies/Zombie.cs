@@ -30,7 +30,7 @@ namespace PROCEDURAL_GAME.Enemies
     /// sempre interrompe o ataque com a reação.
     /// </summary>
     [DisallowMultipleComponent]
-    public sealed class Zombie : MonoBehaviour, IHittable
+    public sealed class Zombie : MonoBehaviour, IHittable, IAimTarget
     {
         /// <summary>Um tapa do ataque: trecho do clipe (0 a 1) e qual mão.</summary>
         [Serializable]
@@ -580,6 +580,96 @@ namespace PROCEDURAL_GAME.Enemies
             }
         }
 
+        private void OnEnable()
+        {
+            AimTargets.Register(this);
+        }
+
+        private void OnDisable()
+        {
+            AimTargets.Unregister(this);
+            SetIgnorePlayer(false);
+        }
+
+        // ---- Alvo da mira assistida do jogador (IAimTarget) ----
+
+        // Raio do tronco/pernas deitados, em fração do raio da cápsula de pé.
+        private const float LyingBodyRadiusFraction = 0.6f;
+
+        /// <summary>Viva e acertável (morta ou "fingindo de morta" não conta: os golpes não pegam).</summary>
+        public bool IsAimable => isActiveAndEnabled && Current != State.Dead && Current != State.FakeDead;
+
+        /// <summary>No chão de verdade (caindo, deitada ou levantando ainda baixa): o golpe do jogador contra ela é o pisão.</summary>
+        public bool IsLyingDown => IsLying;
+
+        /// <summary>De pé: o meio do corpo; caída: o tronco (entre o quadril e a cabeça, mais perto do quadril).</summary>
+        public Vector3 AimPoint
+        {
+            get
+            {
+                if (IsLying && hipsBone != null && headBone != null) return Vector3.Lerp(hipsBone.position, headBone.position, 0.35f);
+                return transform.position + Vector3.up * (Height * 0.55f);
+            }
+        }
+
+        public float AimRadius => IsLying ? 0f : Radius;
+
+        public IHittable Hittable => this;
+
+        public Transform Root => transform;
+
+        /// <summary>
+        /// Distância à superfície do corpo: de pé, a cápsula; caída, o menor entre o tronco (quadril -> cabeça) e as pernas (quadril -> meio
+        /// dos pés), deitados, com raio <see cref="LyingBodyRadiusFraction"/> da cápsula.
+        /// </summary>
+        public float DistanceToBody(Vector3 point)
+        {
+            if (IsLying && hipsBone != null && headBone != null)
+            {
+                float radius = Radius * LyingBodyRadiusFraction;
+                float distance = DistanceToSegment(point, hipsBone.position, headBone.position);
+
+                Transform leftFoot = contactBones.Length > 2 ? contactBones[2] : null;
+                Transform rightFoot = contactBones.Length > 3 ? contactBones[3] : null;
+                if (leftFoot != null && rightFoot != null)
+                {
+                    distance = Mathf.Min(distance, DistanceToSegment(point, hipsBone.position, (leftFoot.position + rightFoot.position) * 0.5f));
+                }
+
+                return distance - radius;
+            }
+
+            float half = Mathf.Max(0f, Height * 0.5f - Radius);
+            Vector3 center = transform.position + Vector3.up * (Height * 0.5f);
+            float along = Mathf.Clamp(point.y - center.y, -half, half);
+            return Vector3.Distance(point, center + Vector3.up * along) - Radius;
+        }
+
+        private static float DistanceToSegment(Vector3 point, Vector3 a, Vector3 b)
+        {
+            Vector3 ab = b - a;
+            float t = ab.sqrMagnitude > 1e-6f ? Mathf.Clamp01(Vector3.Dot(point - a, ab) / ab.sqrMagnitude) : 0f;
+            return Vector3.Distance(point, a + ab * t);
+        }
+
+        // Caída, a cápsula de pé (que fica na raiz, longe do corpo deitado) não segura o jogador: ele chega ao corpo para o pisão.
+        private bool ignoringPlayer;
+
+        private void UpdatePlayerCollision()
+        {
+            SetIgnorePlayer(IsLying && body != null && body.enabled);
+        }
+
+        private void SetIgnorePlayer(bool ignore)
+        {
+            if (ignore == ignoringPlayer) return;
+
+            // Colisor desligado (ou objeto inativo): o Unity já esquece o "ignorar"; só se chama com os dois ativos.
+            bool active = body != null && targetBody != null && body.enabled && body.gameObject.activeInHierarchy && targetBody.enabled;
+            if (active) Physics.IgnoreCollision(targetBody, body, ignore);
+            ignoringPlayer = ignore && active;
+        }
+
         private static bool HasParameter(Animator target, int hash)
         {
             if (target.runtimeAnimatorController == null) return false;
@@ -619,6 +709,7 @@ namespace PROCEDURAL_GAME.Enemies
             UpdatePin();
             RememberBodyCentroid();
             if (Current == State.Attacking) UpdateSwipes();
+            UpdatePlayerCollision();
         }
 
         /// <summary>
@@ -2068,6 +2159,7 @@ namespace PROCEDURAL_GAME.Enemies
             StopWalking();
             SetWalkAnimation(0f);
             if (body != null) body.enabled = true;
+            SetIgnorePlayer(false);
             health = maxHealth;
             staggerReadyAt = 0f;
             armorUntil = 0f;

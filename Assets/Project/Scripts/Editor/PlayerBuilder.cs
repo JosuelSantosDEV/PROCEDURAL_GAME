@@ -37,6 +37,37 @@ namespace PROCEDURAL_GAME.EditorTools
         // 3º golpe: Surprise Uppercut (Mixamo, baixado pelo usuário; substituiu o direto, "Cross Punch", que saiu da sequência). Como o gancho,
         // avança o corpo no próprio clipe (deslocamento na pose).
         private const string UppercutPath = Root + "/Animations/Surprise Uppercut.fbx";
+        // Pisão (Mixamo "Stomp", baixado pelo usuário): o golpe contra a zumbi caída no chão (mira assistida). Opcional.
+        private const string StompPath = Root + "/Animations/Stomp.fbx";
+
+        // Machado (pacote "Pro Melee Axe Pack" do Mixamo, baixado pelo usuário no esqueleto do Player, sem malha): golpes, braço armado
+        // (parado/andando/correndo) e guardar, que também serve para sacar tocado de trás para frente (pedido do usuário).
+        private const string AxePackFolder = Root + "/Animations/Pro Melee Axe Pack";
+        // 2 golpes: Horizontal > Downward. O Backhand saiu a pedido do usuário em 2026-12-01 (era o golpe de cima para baixo, muito
+        // expressivo, que não fica bom em 1ª pessoa).
+        private static readonly string[] AxeAttackFiles = { "standing melee attack horizontal", "standing melee attack downward" };
+        private const string AxeIdleFile = "standing idle";
+        private const string AxeWalkFile = "standing walk forward";
+        private const string AxeRunFile = "standing run forward";
+        private const string AxeHolsterFile = "standing disarm over shoulder";
+
+        // Duração na tela (s) e dano de cada golpe do machado (a zumbi tem 4,5 de vida: os dois golpes, 2 + 3).
+        private static readonly float[] AxeTargetSeconds = { 1.1f, 1.4f };
+        private static readonly float[] AxeDamage = { 2f, 3f };
+
+        // Posição do machado calibrada pelo usuário no aparelho (2026-12-01): na mão (m na escala 1, eixos do machado; giro em graus) e
+        // nas costas (posição nos eixos do corpo, giro nos do machado).
+        private static readonly Vector3 AxeGripOffset = new Vector3(-0.04f, 0f, 0.03f);
+        private static readonly Vector3 AxeGripEuler = new Vector3(5f, 0f, 0f);
+        private static readonly Vector3 AxeHolsterOffset = new Vector3(0.02f, 0.08f, -0.18f);
+        private static readonly Vector3 AxeHolsterEuler = new Vector3(0f, -45f, 25f);
+
+        // Sacar/guardar na tela (s).
+        private const float HolsterTargetSeconds = 1.2f;
+
+        // Máscaras das camadas do machado: só o braço/mão direitos (segurar andando) e o tronco + braços + cabeça (sacar e guardar andando).
+        private const string ArmMaskPath = Root + "/Animations/ArmedArmMask.mask";
+        private const string UpperMaskPath = Root + "/Animations/UpperBodyMask.mask";
         private const string DeathPath = Root + "/Animations/Morte.fbx";
         private const string CrouchDownPath = Root + "/Animations/Standing To Crouched.fbx";
         private const string CrouchUpPath = Root + "/Animations/Crouched To Standing.fbx";
@@ -169,6 +200,8 @@ namespace PROCEDURAL_GAME.EditorTools
         private const float KickTargetSeconds = 1.1f;
         // Uppercut 25% mais lento (pedido do usuário): o clipe tem 3,5 s e tocava a x2 (1,75 s); agora x1,5 (2,33 s).
         private const float UppercutTargetSeconds = 2.33f;
+        // Pisão: rápido e pesado (o pé desce de uma vez); a velocidade do estado sai do clipe, nos mesmos limites dos outros golpes.
+        private const float StompTargetSeconds = 1.3f;
         private const float MinAttackSpeed = 0.75f;
         private const float MaxAttackSpeed = 2f;
 
@@ -263,8 +296,12 @@ namespace PROCEDURAL_GAME.EditorTools
                 death = EnsureMixamoClip(DeathPath, false),
                 crouchDown = EnsureMixamoClip(CrouchDownPath, false),
                 crouchUp = EnsureMixamoClip(CrouchUpPath, false),
-                hurt = AssetImporter.GetAtPath(HurtPath) != null ? EnsureMixamoClip(HurtPath, false, false, ownAvatar: true) : null
+                hurt = AssetImporter.GetAtPath(HurtPath) != null ? EnsureMixamoClip(HurtPath, false, false, ownAvatar: true) : null,
+                // Pisão: como o uppercut, o avanço do clipe vira a curva que move a cápsula (Avatar próprio do arquivo).
+                stomp = AssetImporter.GetAtPath(StompPath) != null ? EnsureMixamoClip(StompPath, false, false, ownAvatar: true) : null
             };
+            if (actionClips.stomp == null) Debug.LogWarning($"'{StompPath}' não encontrado: contra a zumbi caída o golpe é a sequência normal.");
+            LoadAxeClips(ref actionClips);
             if (actionClips.hurt == null) Debug.LogWarning($"'{HurtPath}' não encontrado: golpes recebidos só tiram vida, sem reação.");
             if (actionClips.hook == null || actionClips.kick == null || actionClips.uppercut == null || actionClips.death == null || actionClips.crouchDown == null || actionClips.crouchUp == null) return;
 
@@ -277,6 +314,30 @@ namespace PROCEDURAL_GAME.EditorTools
 
             // Deslocamento do uppercut ao longo do clipe (a cápsula do Player acompanha).
             MeasureActionTravel(modelAsset, actionClips.uppercut, "uppercut", out AnimationCurve uppercutTravelX, out AnimationCurve uppercutTravelZ);
+
+            // Pisão: janela do pé que desce (só os pés contam) e o avanço do clipe.
+            Vector2 stompWindow = new Vector2(0.35f, 0.55f);
+            HumanBodyBones stompLimb = HumanBodyBones.RightFoot;
+            AnimationCurve stompTravelX = new AnimationCurve();
+            AnimationCurve stompTravelZ = new AnimationCurve();
+            if (actionClips.stomp != null)
+            {
+                stompWindow = MeasureStrikeWindow(modelAsset, actionClips.stomp, "pisão", stompWindow, HumanBodyBones.RightFoot, out stompLimb, feetOnly: true);
+                MeasureActionTravel(modelAsset, actionClips.stomp, "pisão", out stompTravelX, out stompTravelZ);
+            }
+
+            // Alcance de cada golpe (onde o membro está no impacto, em relação ao Player no começo do golpe): a mira assistida chega o corpo
+            // para esse ponto cair no alvo. Socos/chute: no meio do impacto; pisão: no fim dele (o pé já pousou).
+            Vector2 hookReach = MeasureStrikeReach(modelAsset, actionClips.hook, "gancho", hookLimb, (hookWindow.x + hookWindow.y) * 0.5f, null, null, new Vector2(0.3f, 1.3f));
+            Vector2 kickReach = MeasureStrikeReach(modelAsset, actionClips.kick, "chute", kickLimb, (kickWindow.x + kickWindow.y) * 0.5f, null, null, new Vector2(0.1f, 1.7f));
+            Vector2 uppercutReach = MeasureStrikeReach(modelAsset, actionClips.uppercut, "uppercut", uppercutLimb, (uppercutWindow.x + uppercutWindow.y) * 0.5f, uppercutTravelX, uppercutTravelZ, new Vector2(0.2f, 1.4f));
+            // Machado: janela, avanço e alcance da mão em cada golpe; e o ponto em que a mão deixa (ou pega) o machado nas costas.
+            PlayerActions.MeleeAttack[] axeAttacks = actionClips.axe != null ? MeasureAxeAttacks(modelAsset, actionClips.axe) : null;
+            HolsterData holster = actionClips.axeHolster != null ? MeasureHolster(modelAsset, actionClips.axeHolster) : default;
+
+            Vector2 stompReach = actionClips.stomp != null
+                ? MeasureStrikeReach(modelAsset, actionClips.stomp, "pisão", stompLimb, stompWindow.y, stompTravelX, stompTravelZ, new Vector2(0.25f, 0.8f))
+                : new Vector2(0.25f, 0.8f);
 
             // Rolagem do pulo em movimento (opcional: sem o arquivo, o pulo em movimento pousa normal).
             // Natação (opcional: sem os clipes, o Player anda no fundo do lago como antes).
@@ -389,11 +450,38 @@ namespace PROCEDURAL_GAME.EditorTools
             actionsSo.FindProperty("uppercutLimb").intValue = (int)uppercutLimb;
             actionsSo.FindProperty("uppercutTravelX").animationCurveValue = uppercutTravelX;
             actionsSo.FindProperty("uppercutTravelZ").animationCurveValue = uppercutTravelZ;
+            actionsSo.FindProperty("stompSeconds").floatValue = actionClips.stomp != null ? actionClips.stomp.length / AttackSpeed(actionClips.stomp, StompTargetSeconds) : 0f;
+            actionsSo.FindProperty("stompHitWindow").vector2Value = stompWindow;
+            actionsSo.FindProperty("stompLimb").intValue = (int)stompLimb;
+            actionsSo.FindProperty("stompTravelX").animationCurveValue = stompTravelX;
+            actionsSo.FindProperty("stompTravelZ").animationCurveValue = stompTravelZ;
+            actionsSo.FindProperty("hookReach").vector2Value = hookReach;
+            actionsSo.FindProperty("kickReach").vector2Value = kickReach;
+            actionsSo.FindProperty("uppercutReach").vector2Value = uppercutReach;
+            actionsSo.FindProperty("stompReach").vector2Value = stompReach;
+            if (axeAttacks != null)
+            {
+                SerializedProperty list = actionsSo.FindProperty("axeAttacks");
+                list.arraySize = axeAttacks.Length;
+                for (int i = 0; i < axeAttacks.Length; i++)
+                {
+                    SerializedProperty item = list.GetArrayElementAtIndex(i);
+                    item.FindPropertyRelative("seconds").floatValue = axeAttacks[i].seconds;
+                    item.FindPropertyRelative("hitWindow").vector2Value = axeAttacks[i].hitWindow;
+                    item.FindPropertyRelative("damage").floatValue = axeAttacks[i].damage;
+                    item.FindPropertyRelative("reach").vector2Value = axeAttacks[i].reach;
+                    item.FindPropertyRelative("travelX").animationCurveValue = axeAttacks[i].travelX;
+                    item.FindPropertyRelative("travelZ").animationCurveValue = axeAttacks[i].travelZ;
+                }
+            }
             actionsSo.FindProperty("hurtSeconds").floatValue = actionClips.hurt != null ? actionClips.hurt.length / HurtSpeed(actionClips.hurt) : 0f;
             actionsSo.FindProperty("hurtRecoverFraction").floatValue = HurtRecoverFraction;
             actionsSo.ApplyModifiedPropertiesWithoutUndo();
 
             GetOrAdd<SurvivalHud>(player);
+
+            // Machado: prefab, sacar/guardar medidos no clipe.
+            ApplyWeapon(player, animator, actionClips, holster);
 
             PlayerBodyVisibility visibility = GetOrAdd<PlayerBodyVisibility>(player);
             SerializedObject visibilitySo = new SerializedObject(visibility);
@@ -891,10 +979,21 @@ namespace PROCEDURAL_GAME.EditorTools
             controller.AddParameter("Hook", AnimatorControllerParameterType.Trigger);
             controller.AddParameter("Kick", AnimatorControllerParameterType.Trigger);
             controller.AddParameter("Uppercut", AnimatorControllerParameterType.Trigger);
+            // Pisão contra a zumbi caída (só se o clipe existe: sem o parâmetro, o PlayerActions não pede o pisão).
+            if (actionClips.stomp != null) controller.AddParameter("Stomp", AnimatorControllerParameterType.Trigger);
+            // Golpes do machado e o ponto (0..1) do clipe de sacar/guardar (PlayerWeapon).
+            if (actionClips.axe != null)
+            {
+                for (int i = 0; i < actionClips.axe.Length; i++) controller.AddParameter($"Axe{i + 1}", AnimatorControllerParameterType.Trigger);
+            }
+
+            if (actionClips.axeHolster != null) controller.AddParameter("UpperPhase", AnimatorControllerParameterType.Float);
             controller.AddParameter("Collect", AnimatorControllerParameterType.Trigger);
             controller.AddParameter("Die", AnimatorControllerParameterType.Trigger);
             // Golpe recebido (PlayerActions.ReceiveHit): reação curta, de qualquer estado em terra.
             controller.AddParameter("Hurt", AnimatorControllerParameterType.Trigger);
+            // Algo nas costas (o machado guardado): o idle de olhar para os lados não entra (PlayerWeapon).
+            controller.AddParameter("Carrying", AnimatorControllerParameterType.Bool);
             // Golpe em andamento (PlayerActions). Desligado no meio do golpe = recuperação cancelada pela manete: volta a andar.
             controller.AddParameter("Attacking", AnimatorControllerParameterType.Bool);
             // Pulo em movimento descendo (vai rolar ao tocar o chão), rolando no chão e o ponto (0..1) do clipe Falling To Roll (PlayerAnimator).
@@ -976,7 +1075,7 @@ namespace PROCEDURAL_GAME.EditorTools
             AddActionTriggers(locomotion, actionStates);
 
             // Recuperação do golpe cancelada (PlayerActions): pulo pelo gatilho de sempre; manete inclinada = Attacking desligado no meio do golpe.
-            foreach (AnimatorState attack in new[] { actionStates.hook, actionStates.kick, actionStates.uppercut })
+            foreach (AnimatorState attack in actionStates.Attacks)
             {
                 AddJumpTransitions(attack, air, airStanding, AttackCancelFade);
 
@@ -1003,6 +1102,9 @@ namespace PROCEDURAL_GAME.EditorTools
                 AddRollExit(airPose, locomotion);
             }
             if (swimIdle != null && swimForward != null) BuildSwimState(controller, machine, locomotion, idleEntry, swimIdle, swimForward);
+
+            // Camadas do machado (por cima da base): braço armado e sacar/guardar. Pesos controlados pelo PlayerWeapon (0 sem o machado).
+            BuildWeaponLayers(controller, actionClips);
 
             // IK dos pés (PlayerFootIK): o callback OnAnimatorIK só roda com "IK Pass" ligado na camada.
             AnimatorControllerLayer[] layers = controller.layers;
@@ -1056,6 +1158,8 @@ namespace PROCEDURAL_GAME.EditorTools
                 toBored.hasFixedDuration = true;
                 toBored.duration = IdleFade;
                 toBored.interruptionSource = TransitionInterruptionSource.Source; // pular ou andar no meio do fade não espera ele terminar
+                // Com algo nas COSTAS (o machado guardado) não entra o idle de olhar para os lados (pedido do usuário): fica no Idle0. Na mão, entra.
+                toBored.AddCondition(AnimatorConditionMode.IfNot, 0f, "Carrying");
 
                 float length1 = Mathf.Max(0.1f, idles[1].length);
                 AnimatorStateTransition backToIdle = states[1].AddTransition(states[0]);
@@ -1091,6 +1195,11 @@ namespace PROCEDURAL_GAME.EditorTools
             AddExit(actionStates.hook, states[0], actionClips.hook, true);
             AddExit(actionStates.kick, states[0], actionClips.kick, true);
             AddExit(actionStates.uppercut, states[0], actionClips.uppercut, true);
+            if (actionStates.stomp != null) AddExit(actionStates.stomp, states[0], actionClips.stomp, true);
+            if (actionStates.axe != null)
+            {
+                for (int i = 0; i < actionStates.axe.Length; i++) AddExit(actionStates.axe[i], states[0], actionClips.axe[i], true);
+            }
             AddExit(actionStates.crouchUp, states[0], actionClips.crouchUp);
             if (actionStates.hurt != null)
             {
@@ -1156,6 +1265,12 @@ namespace PROCEDURAL_GAME.EditorTools
             public AnimationClip crouchDown;
             public AnimationClip crouchUp;
             public AnimationClip hurt;
+            public AnimationClip stomp;
+            public AnimationClip[] axe;
+            public AnimationClip axeIdle;
+            public AnimationClip axeWalk;
+            public AnimationClip axeRun;
+            public AnimationClip axeHolster;
         }
 
         private struct ActionStates
@@ -1166,6 +1281,20 @@ namespace PROCEDURAL_GAME.EditorTools
             public AnimatorState crouchDown;
             public AnimatorState crouchUp;
             public AnimatorState hurt;
+            public AnimatorState stomp;
+            public AnimatorState[] axe;
+
+            // Os golpes (o pisão e os do machado só se existirem).
+            public AnimatorState[] Attacks
+            {
+                get
+                {
+                    List<AnimatorState> all = new List<AnimatorState> { hook, kick, uppercut };
+                    if (stomp != null) all.Add(stomp);
+                    if (axe != null) all.AddRange(axe);
+                    return all.ToArray();
+                }
+            }
         }
 
         private static ActionStates BuildActionStates(AnimatorStateMachine machine, ActionClips clips)
@@ -1184,17 +1313,40 @@ namespace PROCEDURAL_GAME.EditorTools
             states.uppercut.speed = AttackSpeed(clips.uppercut, UppercutTargetSeconds);
             Debug.Log($"Golpes: gancho {clips.hook.length:0.00} s x{states.hook.speed:0.00}, chute {clips.kick.length:0.00} s x{states.kick.speed:0.00}, uppercut {clips.uppercut.length:0.00} s x{states.uppercut.speed:0.00}.");
 
-            // Encadear golpes: de um golpe direto ao seguinte, sem passar pelo idle.
-            AddTrigger(states.hook, states.kick, "Kick", AttackChainFade);
-            AddTrigger(states.hook, states.uppercut, "Uppercut", AttackChainFade);
-            AddTrigger(states.kick, states.uppercut, "Uppercut", AttackChainFade);
-            AddTrigger(states.kick, states.hook, "Hook", AttackChainFade);
-            AddTrigger(states.uppercut, states.hook, "Hook", AttackChainFade);
-            AddTrigger(states.uppercut, states.kick, "Kick", AttackChainFade);
+            if (clips.stomp != null)
+            {
+                states.stomp = AddClipState(machine, "Stomp", clips.stomp);
+                states.stomp.speed = AttackSpeed(clips.stomp, StompTargetSeconds);
+                Debug.Log($"Pisão: {clips.stomp.length:0.00} s x{states.stomp.speed:0.00} ({clips.stomp.length / states.stomp.speed:0.00} s na tela).");
+
+            }
+
+            if (clips.axe != null)
+            {
+                states.axe = new AnimatorState[clips.axe.Length];
+                for (int i = 0; i < clips.axe.Length; i++)
+                {
+                    states.axe[i] = AddClipState(machine, $"Axe{i + 1}", clips.axe[i]);
+                    states.axe[i].speed = AttackSpeed(clips.axe[i], AxeTargetSeconds[i]);
+                    Debug.Log($"Machado, golpe {i + 1} ({AxeAttackFiles[i]}): {clips.axe[i].length:0.00} s x{states.axe[i].speed:0.00} ({clips.axe[i].length / states.axe[i].speed:0.00} s na tela).");
+                }
+            }
+
+            // Encadear golpes: de qualquer golpe a qualquer outro, direto, sem passar pelo idle (o gatilho tem o nome do estado). O pisão
+            // também vai para ele mesmo (pisar de novo na caída).
+            AnimatorState[] attacks = states.Attacks;
+            foreach (AnimatorState from in attacks)
+            {
+                foreach (AnimatorState to in attacks)
+                {
+                    if (from == to && to != states.stomp) continue;
+                    AddTrigger(from, to, to.name, AttackChainFade);
+                }
+            }
 
             // Durante o fade de um golpe para o seguinte, as saídas do golpe novo (pulo, cancelamento) já valem: o Animator nunca fica
             // esperando o fade terminar enquanto a física já pulou.
-            foreach (AnimatorState attack in new[] { states.hook, states.kick, states.uppercut })
+            foreach (AnimatorState attack in states.Attacks)
             {
                 foreach (AnimatorStateTransition chain in attack.transitions) chain.interruptionSource = TransitionInterruptionSource.Destination;
             }
@@ -1237,9 +1389,7 @@ namespace PROCEDURAL_GAME.EditorTools
 
         private static void AddActionTriggers(AnimatorState from, ActionStates states)
         {
-            AddTrigger(from, states.hook, "Hook");
-            AddTrigger(from, states.kick, "Kick");
-            AddTrigger(from, states.uppercut, "Uppercut");
+            foreach (AnimatorState attack in states.Attacks) AddTrigger(from, attack, attack.name);
             AddTrigger(from, states.crouchDown, "Collect");
         }
 
@@ -1435,12 +1585,15 @@ namespace PROCEDURAL_GAME.EditorTools
         /// Janela do impacto de um golpe (fração 0..1 do clipe): o trecho em que a mão ou o pé que golpeia (o mais rápido em relação ao
         /// quadril) passa de 50% da velocidade de pico até cair abaixo de 35% dela. Depois disso o golpe está voltando: é a recuperação.
         /// </summary>
-        private static Vector2 MeasureStrikeWindow(GameObject modelAsset, AnimationClip clip, string label, Vector2 fallback, HumanBodyBones fallbackLimb, out HumanBodyBones strikingLimb)
+        // feetOnly: só os pés contam (pisão: os braços balançam, mas quem golpeia é o pé).
+        private static Vector2 MeasureStrikeWindow(GameObject modelAsset, AnimationClip clip, string label, Vector2 fallback, HumanBodyBones fallbackLimb, out HumanBodyBones strikingLimb, bool feetOnly = false)
         {
             strikingLimb = fallbackLimb;
             const int Samples = 90;
-            HumanBodyBones[] limbs = { HumanBodyBones.LeftHand, HumanBodyBones.RightHand, HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot };
-            string[] limbNames = { "mão esquerda", "mão direita", "pé esquerdo", "pé direito" };
+            HumanBodyBones[] limbs = feetOnly
+                ? new[] { HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot }
+                : new[] { HumanBodyBones.LeftHand, HumanBodyBones.RightHand, HumanBodyBones.LeftFoot, HumanBodyBones.RightFoot };
+            string[] limbNames = feetOnly ? new[] { "pé esquerdo", "pé direito" } : new[] { "mão esquerda", "mão direita", "pé esquerdo", "pé direito" };
 
             GameObject temp = null;
             try
@@ -1509,6 +1662,325 @@ namespace PROCEDURAL_GAME.EditorTools
                 if (temp != null) Object.DestroyImmediate(temp);
             }
         }
+
+        /// <summary>
+        /// Alcance de um golpe: onde o membro que golpeia está no ponto <paramref name="phase"/> do clipe, em relação ao Player no COMEÇO do
+        /// golpe (x = direita, y = frente; m na escala do Player). Inclui o avanço do próprio clipe: se a pose já anda (deslocamento na
+        /// pose, como o gancho), vale a pose; se o avanço virou curva que move a cápsula (uppercut, pisão), soma a curva. Qual dos dois vale
+        /// é decidido comparando o quanto o quadril anda na pose com o fim da curva (o Console mostra).
+        /// </summary>
+        private static Vector2 MeasureStrikeReach(GameObject modelAsset, AnimationClip clip, string label, HumanBodyBones limb, float phase,
+            AnimationCurve travelX, AnimationCurve travelZ, Vector2 fallback)
+        {
+            GameObject temp = null;
+            try
+            {
+                temp = (GameObject)Object.Instantiate(modelAsset);
+                temp.hideFlags = HideFlags.HideAndDontSave;
+
+                Animator probe = temp.GetComponent<Animator>();
+                if (probe == null || !probe.isHuman) throw new System.InvalidOperationException("modelo sem Animator humanoide");
+
+                Transform hips = probe.GetBoneTransform(HumanBodyBones.Hips);
+                Transform bone = probe.GetBoneTransform(limb);
+                if (hips == null || bone == null) throw new System.InvalidOperationException("ossos não encontrados");
+
+                Vector3 Sample(float t, Transform target)
+                {
+                    temp.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                    clip.SampleAnimation(temp, Mathf.Clamp01(t) * clip.length);
+                    return temp.transform.InverseTransformPoint(target.position);
+                }
+
+                Vector3 hipsStart = Sample(0f, hips);
+                Vector3 hipsEnd = Sample(1f, hips);
+                Vector3 limbAt = Sample(phase, bone);
+
+                bool hasCurve = travelX != null && travelZ != null && travelX.length >= 2 && travelZ.length >= 2;
+                Vector2 curveEnd = hasCurve ? new Vector2(travelX.Evaluate(1f), travelZ.Evaluate(1f)) : Vector2.zero;
+                Vector2 poseEnd = new Vector2(hipsEnd.x - hipsStart.x, hipsEnd.z - hipsStart.z) * PlayerScale;
+
+                // A curva só soma se a pose NÃO anda junto (senão o avanço contaria duas vezes).
+                bool addCurve = hasCurve && curveEnd.magnitude > 0.05f && (poseEnd - curveEnd).magnitude > 0.5f * curveEnd.magnitude;
+                Vector2 reach = new Vector2(limbAt.x, limbAt.z) * PlayerScale;
+                if (addCurve) reach += new Vector2(travelX.Evaluate(phase), travelZ.Evaluate(phase));
+
+                if (reach.y < 0.2f) throw new System.InvalidOperationException($"membro atrás do corpo no impacto ({reach.y:0.00} m)");
+
+                Debug.Log($"Golpe {label}: alcance no impacto ({phase:0.00} do clipe) = {reach.x:0.00} m para o lado, {reach.y:0.00} m à frente" +
+                          $" ({(addCurve ? "pose + avanço da curva" : "pose")}).");
+                return reach;
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogWarning($"Não consegui medir o alcance do {label} ({e.Message}); usando {fallback.x:0.00} / {fallback.y:0.00} m.");
+                return fallback;
+            }
+            finally
+            {
+                if (temp != null) Object.DestroyImmediate(temp);
+            }
+        }
+
+
+        // ---------------------------------------------------------------------------------------------------------------
+        // Machado
+        // ---------------------------------------------------------------------------------------------------------------
+
+        // Clipes do pacote do machado (esqueleto do Player sem malha: o Avatar do Player serve). Faltando arquivos, o machado fica sem a parte.
+        private static void LoadAxeClips(ref ActionClips clips)
+        {
+            if (!AssetDatabase.IsValidFolder(AxePackFolder))
+            {
+                Debug.LogWarning($"'{AxePackFolder}' não encontrado: sem golpes e poses do machado.");
+                return;
+            }
+
+            AnimationClip Load(string file, bool loop)
+            {
+                string path = $"{AxePackFolder}/{file}.fbx";
+                if (AssetImporter.GetAtPath(path) == null)
+                {
+                    Debug.LogWarning($"Machado: '{path}' não encontrado.");
+                    return null;
+                }
+
+                return EnsureMixamoClip(path, loop);
+            }
+
+            AnimationClip[] attacks = new AnimationClip[AxeAttackFiles.Length];
+            bool all = true;
+            for (int i = 0; i < attacks.Length; i++)
+            {
+                attacks[i] = Load(AxeAttackFiles[i], false);
+                all &= attacks[i] != null;
+            }
+
+            clips.axe = all ? attacks : null;
+            clips.axeIdle = Load(AxeIdleFile, true);
+            clips.axeWalk = Load(AxeWalkFile, true);
+            clips.axeRun = Load(AxeRunFile, true);
+            clips.axeHolster = Load(AxeHolsterFile, false);
+        }
+
+        private static PlayerActions.MeleeAttack[] MeasureAxeAttacks(GameObject modelAsset, AnimationClip[] clips)
+        {
+            PlayerActions.MeleeAttack[] result = new PlayerActions.MeleeAttack[clips.Length];
+            for (int i = 0; i < clips.Length; i++)
+            {
+                string label = $"machado {i + 1}";
+                Vector2 window = MeasureStrikeWindow(modelAsset, clips[i], label, new Vector2(0.3f, 0.5f), HumanBodyBones.RightHand, out HumanBodyBones limb);
+                if (limb != HumanBodyBones.RightHand) Debug.Log($"Golpe {label}: o membro mais rápido não é a mão direita ({limb}); o acerto segue a lâmina do machado mesmo assim.");
+
+                MeasureActionTravel(modelAsset, clips[i], label, out AnimationCurve travelX, out AnimationCurve travelZ);
+                Vector2 reach = MeasureStrikeReach(modelAsset, clips[i], label, HumanBodyBones.RightHand, (window.x + window.y) * 0.5f, travelX, travelZ, new Vector2(0.3f, 1.2f));
+
+                result[i] = new PlayerActions.MeleeAttack
+                {
+                    seconds = clips[i].length / AttackSpeed(clips[i], AxeTargetSeconds[i]),
+                    hitWindow = window,
+                    damage = AxeDamage[i],
+                    reach = reach,
+                    travelX = travelX,
+                    travelZ = travelZ
+                };
+            }
+
+            return result;
+        }
+
+        private struct HolsterData
+        {
+            public bool measured;
+            public float release;
+            public Vector3 handPosition;
+            public Quaternion handRotation;
+        }
+
+        /// <summary>
+        /// Guardar o machado (Standing Disarm Over Shoulder): o ponto em que a mão o deixa nas costas = a mão PARADA mais atrás do corpo
+        /// (no meio do clipe), e a pose da mão nesse ponto no osso das costas (UpperChest; sem ele, Chest/Spine), na escala 1. O machado
+        /// guardado fica exatamente ali, e ao sacar (clipe de trás para frente) a mão o pega no mesmo ponto.
+        /// </summary>
+        private static HolsterData MeasureHolster(GameObject modelAsset, AnimationClip clip)
+        {
+            const int Samples = 90;
+            HolsterData fallback = new HolsterData { measured = false, release = 0.55f, handRotation = Quaternion.identity };
+
+            GameObject temp = null;
+            try
+            {
+                temp = (GameObject)Object.Instantiate(modelAsset);
+                temp.hideFlags = HideFlags.HideAndDontSave;
+
+                Animator probe = temp.GetComponent<Animator>();
+                if (probe == null || !probe.isHuman) throw new System.InvalidOperationException("modelo sem Animator humanoide");
+
+                Transform hand = probe.GetBoneTransform(HumanBodyBones.RightHand);
+                Transform back = probe.GetBoneTransform(HumanBodyBones.UpperChest);
+                if (back == null) back = probe.GetBoneTransform(HumanBodyBones.Chest);
+                if (back == null) back = probe.GetBoneTransform(HumanBodyBones.Spine);
+                if (hand == null || back == null) throw new System.InvalidOperationException("ossos não encontrados");
+
+                Vector3[] local = new Vector3[Samples + 1];
+                float[] behind = new float[Samples + 1];
+                for (int i = 0; i <= Samples; i++)
+                {
+                    temp.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                    clip.SampleAnimation(temp, clip.length * i / Samples);
+                    local[i] = Quaternion.Inverse(back.rotation) * (hand.position - back.position);
+                    behind[i] = temp.transform.InverseTransformDirection(hand.position - back.position).z;
+                }
+
+                int from = Mathf.RoundToInt(Samples * 0.2f), to = Mathf.RoundToInt(Samples * 0.85f);
+                float zMin = float.MaxValue, zMax = float.MinValue;
+                for (int i = from; i <= to; i++)
+                {
+                    zMin = Mathf.Min(zMin, behind[i]);
+                    zMax = Mathf.Max(zMax, behind[i]);
+                }
+
+                float limit = zMin + 0.25f * (zMax - zMin);
+                int best = -1;
+                float bestSpeed = float.MaxValue;
+                for (int i = Mathf.Max(1, from); i <= Mathf.Min(Samples - 1, to); i++)
+                {
+                    if (behind[i] > limit) continue;
+                    float speed = (local[i + 1] - local[i - 1]).magnitude;
+                    if (speed >= bestSpeed) continue;
+                    bestSpeed = speed;
+                    best = i;
+                }
+
+                if (best < 0) throw new System.InvalidOperationException("a mão não passa atrás do corpo");
+
+                temp.transform.SetPositionAndRotation(Vector3.zero, Quaternion.identity);
+                clip.SampleAnimation(temp, clip.length * best / Samples);
+
+                HolsterData data = new HolsterData
+                {
+                    measured = true,
+                    release = (float)best / Samples,
+                    handPosition = Quaternion.Inverse(back.rotation) * (hand.position - back.position),
+                    handRotation = Quaternion.Inverse(back.rotation) * hand.rotation
+                };
+
+                Debug.Log($"Machado, guardar/sacar ({clip.length:0.00} s): a mão deixa/pega o machado nas costas em {data.release:0.00} do clipe " +
+                          $"(mão {behind[best] * PlayerScale:0.00} m atrás do peito).");
+                return data;
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogWarning($"Não consegui medir o ponto de guardar o machado ({e.Message}); usando 0,55 do clipe e uma posição aproximada nas costas.");
+                return fallback;
+            }
+            finally
+            {
+                if (temp != null) Object.DestroyImmediate(temp);
+            }
+        }
+
+        private static AvatarMask EnsureMask(string path, params AvatarMaskBodyPart[] parts)
+        {
+            AvatarMask mask = AssetDatabase.LoadAssetAtPath<AvatarMask>(path);
+            bool created = mask == null;
+            if (created) mask = new AvatarMask();
+
+            for (int i = 0; i < (int)AvatarMaskBodyPart.LastBodyPart; i++) mask.SetHumanoidBodyPartActive((AvatarMaskBodyPart)i, false);
+            foreach (AvatarMaskBodyPart part in parts) mask.SetHumanoidBodyPartActive(part, true);
+
+            if (created) AssetDatabase.CreateAsset(mask, path);
+            else EditorUtility.SetDirty(mask);
+            return mask;
+        }
+
+        private static int AddOverrideLayer(AnimatorController controller, string name, AvatarMask mask)
+        {
+            controller.AddLayer(name);
+            AnimatorControllerLayer[] layers = controller.layers;
+            int index = layers.Length - 1;
+            layers[index].defaultWeight = 0f;
+            layers[index].avatarMask = mask;
+            layers[index].blendingMode = AnimatorLayerBlendingMode.Override;
+            controller.layers = layers;
+            return index;
+        }
+
+        /// <summary>
+        /// Camadas do machado. "ArmedArm" (só braço e mão direitos): segura o machado parado, andando e correndo (mistura pela marcha, no
+        /// ritmo dos passos), por cima da locomoção de sempre; as pernas e o braço esquerdo seguem a base. "UpperBody" (tronco, cabeça e
+        /// braços): sacar e guardar, com o ponto do clipe vindo de UpperPhase (sacar = de trás para frente), então dá para andar enquanto
+        /// isso. A ordem importa: a de cima sobrepõe a de baixo.
+        /// </summary>
+        private static void BuildWeaponLayers(AnimatorController controller, ActionClips clips)
+        {
+            if (clips.axeIdle != null && clips.axeWalk != null && clips.axeRun != null)
+            {
+                AvatarMask arm = EnsureMask(ArmMaskPath, AvatarMaskBodyPart.RightArm, AvatarMaskBodyPart.RightFingers);
+                int index = AddOverrideLayer(controller, PlayerWeapon.ArmLayerName, arm);
+
+                AnimatorState carry = controller.CreateBlendTreeInController("ArmedCarry", out BlendTree tree, index);
+                tree.blendType = BlendTreeType.Simple1D;
+                tree.blendParameter = "Gait";
+                tree.useAutomaticThresholds = false;
+                tree.AddChild(clips.axeIdle, 0f);
+                tree.AddChild(clips.axeWalk, 1f);
+                tree.AddChild(clips.axeRun, 2f);
+                carry.speedParameterActive = true;
+                carry.speedParameter = "AnimSpeed";
+            }
+            else if (clips.axe != null)
+            {
+                Debug.LogWarning("Machado: faltam as poses parado/andando/correndo; armado, o braço segue a locomoção normal.");
+            }
+
+            if (clips.axeHolster != null)
+            {
+                AvatarMask upper = EnsureMask(UpperMaskPath, AvatarMaskBodyPart.Body, AvatarMaskBodyPart.Head, AvatarMaskBodyPart.LeftArm,
+                    AvatarMaskBodyPart.RightArm, AvatarMaskBodyPart.LeftFingers, AvatarMaskBodyPart.RightFingers);
+                int index = AddOverrideLayer(controller, PlayerWeapon.UpperLayerName, upper);
+
+                AnimatorState action = controller.layers[index].stateMachine.AddState("UpperAction");
+                action.motion = clips.axeHolster;
+                action.timeParameterActive = true;
+                action.timeParameter = "UpperPhase";
+            }
+        }
+
+        private static void ApplyWeapon(Transform player, Animator animator, ActionClips clips, HolsterData holster)
+        {
+            GameObject axePrefab = AxeBuilder.Build();
+            if (axePrefab == null)
+            {
+                Debug.LogWarning("Machado: prefab não criado; o Player fica sem arma.");
+                return;
+            }
+
+            PlayerWeapon weapon = GetOrAdd<PlayerWeapon>(player);
+            SerializedObject so = new SerializedObject(weapon);
+            so.FindProperty("animator").objectReferenceValue = animator;
+            so.FindProperty("axePrefab").objectReferenceValue = axePrefab;
+            if (clips.axeHolster != null)
+            {
+                float speed = Mathf.Clamp(clips.axeHolster.length / HolsterTargetSeconds, MinAttackSpeed, MaxAttackSpeed);
+                so.FindProperty("holsterSeconds").floatValue = clips.axeHolster.length / speed;
+            }
+
+            so.FindProperty("gripOffset").vector3Value = AxeGripOffset;
+            so.FindProperty("gripEuler").vector3Value = AxeGripEuler;
+            so.FindProperty("holsterOffset").vector3Value = AxeHolsterOffset;
+            so.FindProperty("holsterEuler").vector3Value = AxeHolsterEuler;
+            so.FindProperty("holsterReleasePhase").floatValue = holster.measured ? holster.release : 0.55f;
+            so.FindProperty("hasHolsterPose").boolValue = holster.measured;
+            if (holster.measured)
+            {
+                so.FindProperty("holsterHandPosition").vector3Value = holster.handPosition;
+                so.FindProperty("holsterHandRotation").quaternionValue = holster.handRotation;
+            }
+
+            so.ApplyModifiedPropertiesWithoutUndo();
+        }
+
 
         private struct RollData
         {

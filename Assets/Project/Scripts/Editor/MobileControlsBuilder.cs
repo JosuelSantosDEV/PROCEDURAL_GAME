@@ -53,6 +53,8 @@ namespace PROCEDURAL_GAME.EditorTools
             TouchButton sprint = CreateButton(canvas, "SprintButton", "Correr", new Vector2(1f, 0f), new Vector2(-430f, 300f), 140f, fill, ring);
             TouchButton toggleCamera = CreateButton(canvas, "ToggleCameraButton", "Câmera", new Vector2(1f, 1f), new Vector2(-110f, -110f), 110f, fill, ring);
             TouchButton flashlight = CreateButton(canvas, "FlashlightButton", "Lanterna", new Vector2(1f, 1f), new Vector2(-110f, -240f), 110f, fill, ring);
+            // Sacar/guardar a arma (apagado enquanto o jogador não tem arma).
+            TouchButton weapon = CreateButton(canvas, "WeaponButton", "Arma", new Vector2(1f, 1f), new Vector2(-110f, -370f), 110f, fill, ring);
 
             SerializedObject controlsSo = new SerializedObject(controls);
             controlsSo.FindProperty("joystick").objectReferenceValue = joystick;
@@ -62,6 +64,7 @@ namespace PROCEDURAL_GAME.EditorTools
             controlsSo.FindProperty("toggleCameraButton").objectReferenceValue = toggleCamera;
             controlsSo.FindProperty("attackButton").objectReferenceValue = attack;
             controlsSo.FindProperty("flashlightButton").objectReferenceValue = flashlight;
+            controlsSo.FindProperty("weaponButton").objectReferenceValue = weapon;
             controlsSo.ApplyModifiedPropertiesWithoutUndo();
 
             LinkToPlayerAndCamera(controls);

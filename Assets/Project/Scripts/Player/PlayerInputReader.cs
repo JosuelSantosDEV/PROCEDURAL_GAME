@@ -25,6 +25,7 @@ namespace PROCEDURAL_GAME.Player
         private InputAction sprintAction;
         private InputAction toggleCameraAction;
         private InputAction flashlightAction;
+        private InputAction weaponAction;
         private PlayerMovement movement;
 
         /// <summary>Direção desejada (WASD / analógico esquerdo / joystick de tela), cada eixo entre -1 e 1.</summary>
@@ -65,6 +66,15 @@ namespace PROCEDURAL_GAME.Player
         /// <summary>True apenas no frame em que o botão da lanterna foi apertado (F / Y do gamepad / botão Lanterna na tela).</summary>
         public bool FlashlightPressed => (flashlightAction != null && flashlightAction.WasPressedThisFrame()) || (mobileControls != null && mobileControls.FlashlightPressed);
 
+        /// <summary>True apenas no frame em que o botão da arma foi apertado (Q / X do gamepad / botão Arma na tela): saca ou guarda.</summary>
+        public bool WeaponPressed => (weaponAction != null && weaponAction.WasPressedThisFrame()) || (mobileControls != null && mobileControls.WeaponPressed);
+
+        /// <summary>Botão Arma da tela: aceso com o machado na mão; apagado enquanto não há arma.</summary>
+        public void ShowWeapon(bool armed, bool available)
+        {
+            if (mobileControls != null) mobileControls.SetWeapon(armed, available);
+        }
+
         /// <summary>Mostra no botão da tela se a lanterna está ligada.</summary>
         public void ShowFlashlight(bool on)
         {
@@ -99,6 +109,7 @@ namespace PROCEDURAL_GAME.Player
             sprintAction = actionMap.FindAction("Sprint", throwIfNotFound: true);
             toggleCameraAction = actionMap.FindAction("ToggleCamera", throwIfNotFound: true);
             flashlightAction = actionMap.FindAction("Flashlight", throwIfNotFound: false);
+            weaponAction = actionMap.FindAction("Weapon", throwIfNotFound: false);
             movement = GetComponent<PlayerMovement>();
         }
 

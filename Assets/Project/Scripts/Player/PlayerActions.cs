@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using PROCEDURAL_GAME.CameraControl;
 using PROCEDURAL_GAME.Core;
 using PROCEDURAL_GAME.World;
 using UnityEngine;
@@ -15,6 +16,10 @@ namespace PROCEDURAL_GAME.Player
     /// sai assim que a recuperação começa.
     /// ACERTO (fase 3 do combate): durante a janela de impacto, a mão ou o pé que golpeia (medido pelo menu) varre o espaço entre um
     /// frame e o seguinte (cápsula de raio <see cref="strikeRadius"/>); o que tiver <see cref="IHittable"/> é acertado UMA vez por golpe.
+    /// MIRA ASSISTIDA: ao atacar, o alvo é a zumbi viva de menor ângulo a partir da manete (ou da frente do corpo, com a manete solta; em
+    /// 1ª pessoa, da câmera, num cone estreito), com a distância como desempate e sem tronco/pedra no caminho. Durante a preparação do
+    /// golpe o corpo vira para ela em ~<see cref="assistTurnSeconds"/> e chega o passo que falta (até <see cref="assistMaxApproach"/> m)
+    /// para o membro que golpeia (alcance medido no clipe) cair nela. Caída no chão, o golpe é o PISÃO (Stomp), mirado no tronco.
     /// GOLPE RECEBIDO (<see cref="ReceiveHit"/>): tira vida e toca a reação curta "Hurt", que interrompe ataque e coleta; não interrompe
     /// o próprio golpe no impacto (compromisso), nem no ar, rolando ou nadando (aí só tira vida).
     /// </summary>
@@ -28,21 +33,39 @@ namespace PROCEDURAL_GAME.Player
         {
             None,
             Drink,
-            Eat
+            Eat,
+            PickUpWeapon
+        }
+
+        /// <summary>Um golpe com arma: duração na tela, janela do impacto, dano, alcance da mão e avanço do clipe (gravados pelo menu).</summary>
+        [Serializable]
+        public struct MeleeAttack
+        {
+            [Min(0.1f)] public float seconds;
+            public Vector2 hitWindow;
+            [Min(0f)] public float damage;
+            public Vector2 reach;
+            public AnimationCurve travelX;
+            public AnimationCurve travelZ;
         }
 
         private static readonly int HookId = Animator.StringToHash("Hook");
         private static readonly int KickId = Animator.StringToHash("Kick");
         private static readonly int UppercutId = Animator.StringToHash("Uppercut");
+        private static readonly int StompId = Animator.StringToHash("Stomp");
+
+        // Golpes de machado (gatilho e estado têm o mesmo nome no controller).
+        private static readonly int[] AxeIds = { Animator.StringToHash("Axe1"), Animator.StringToHash("Axe2"), Animator.StringToHash("Axe3") };
         private static readonly int CollectId = Animator.StringToHash("Collect");
         private static readonly int DieId = Animator.StringToHash("Die");
         private static readonly int AttackingId = Animator.StringToHash("Attacking");
         private static readonly int HurtId = Animator.StringToHash("Hurt");
 
-        // Nome do estado do uppercut no controller (PlayerBuilder): o avanço segue o tempo DESTE estado.
+        // Nomes dos estados no controller (PlayerBuilder): o avanço do golpe segue o tempo DESTE estado.
         private static readonly int UppercutStateHash = Animator.StringToHash("Uppercut");
+        private static readonly int StompStateHash = Animator.StringToHash("Stomp");
 
-        // Pedido de uppercut que não chegou ao Animator neste tempo (s) (ex.: reação a golpe antes de entrar): desiste do avanço.
+        // Pedido de golpe com avanço que não chegou ao Animator neste tempo (s) (ex.: reação a golpe antes de entrar): desiste do avanço.
         private const float TravelStartTimeout = 0.5f;
 
         // Inclinação da manete (0 a 1) a partir da qual ela encerra a recuperação de um golpe.
@@ -116,6 +139,74 @@ namespace PROCEDURAL_GAME.Player
         [Tooltip("Metros para a frente (z) ao longo do clipe (0 a 1).")]
         [SerializeField] private AnimationCurve uppercutTravelZ = new AnimationCurve();
 
+        [Header("Pisão (Stomp): golpe contra a zumbi caída; duração, janela e membro gravados pelo menu Setup Player Model")]
+        [Tooltip("Duração na tela (s). 0 = sem o clipe (o golpe contra a caída é a sequência normal).")]
+        [SerializeField, Min(0f)] private float stompSeconds;
+
+        [SerializeField] private Vector2 stompHitWindow = new Vector2(0.35f, 0.55f);
+
+        [SerializeField] private HumanBodyBones stompLimb = HumanBodyBones.RightFoot;
+
+        [Tooltip("Dano do pisão (a caída não reage, só perde vida; golpe fatal = desaba até a pose de morte).")]
+        [SerializeField, Min(0f)] private float stompDamage = 1.5f;
+
+        [Tooltip("Avanço do corpo no clipe do pisão (m; x = direita, z = frente), como no uppercut. Vazio = no lugar.")]
+        [SerializeField] private AnimationCurve stompTravelX = new AnimationCurve();
+
+        [SerializeField] private AnimationCurve stompTravelZ = new AnimationCurve();
+
+        [Header("Alcance de cada golpe (m; x = direita, z = frente do corpo, no impacto), medido pelo menu Setup Player Model")]
+        [Tooltip("Onde a mão/pé que golpeia está no meio do impacto, em relação ao Player no começo do golpe (inclui o avanço do próprio clipe). A mira assistida chega o corpo para esse ponto cair no alvo.")]
+        [SerializeField] private Vector2 hookReach = new Vector2(0.3f, 1.3f);
+
+        [SerializeField] private Vector2 kickReach = new Vector2(0.1f, 1.7f);
+
+        [SerializeField] private Vector2 uppercutReach = new Vector2(0.2f, 1.4f);
+
+        [SerializeField] private Vector2 stompReach = new Vector2(0.25f, 0.8f);
+
+        [Header("Mira assistida")]
+        [Tooltip("Distância máxima (m, no plano, do Player ao alvo) para o golpe procurar o alvo.")]
+        [SerializeField, Min(0f)] private float assistRange = 5.5f;
+
+        [Tooltip("3ª pessoa: ângulo máximo (graus) entre a direção pedida (manete; solta = frente do corpo) e o alvo.")]
+        [SerializeField, Range(0f, 180f)] private float assistMaxAngle = 90f;
+
+        [Tooltip("1ª pessoa: ângulo máximo (graus) entre a câmera e o alvo. Estreito: a câmera só corrige um pouco quando o alvo já está quase na mira.")]
+        [SerializeField, Range(0f, 90f)] private float firstPersonAssistAngle = 30f;
+
+        [Tooltip("Peso da distância na escolha (o ângulo pesa 1): entre dois alvos quase no mesmo ângulo, ganha o mais perto.")]
+        [SerializeField, Min(0f)] private float assistDistanceWeight = 0.35f;
+
+        [Tooltip("Tempo (s) do giro do corpo até o alvo, no começo do golpe.")]
+        [SerializeField, Min(0.02f)] private float assistTurnSeconds = 0.1f;
+
+        [Tooltip("Passo máximo (m) que o corpo dá até o alvo durante a preparação do golpe, se ele estiver um pouco além do alcance.")]
+        [SerializeField, Min(0f)] private float assistMaxApproach = 1.5f;
+
+        [Tooltip("Quanto do raio do alvo de pé (0 a 1) o membro entra no impacto: 0 = encosta na superfície, 1 = chega ao centro.")]
+        [SerializeField, Range(0f, 1f)] private float strikeDepth = 0.6f;
+
+        [Tooltip("Pisão: correção máxima (m) para o lado e para trás, para o pé cair no tronco da caída.")]
+        [SerializeField, Min(0f)] private float stompMaxSideStep = 0.6f;
+
+        [Header("Machado (gravado pelo menu Setup Player Model): Horizontal > Downward")]
+        [Tooltip("Os golpes com o machado na mão, em sequência no botão Atacar (o Backhand saiu a pedido do usuário).")]
+        [SerializeField] private MeleeAttack[] axeAttacks =
+        {
+            new MeleeAttack { seconds = 1.1f, hitWindow = new Vector2(0.3f, 0.5f), damage = 2f, reach = new Vector2(0.3f, 1.2f) },
+            new MeleeAttack { seconds = 1.4f, hitWindow = new Vector2(0.35f, 0.55f), damage = 3f, reach = new Vector2(0.2f, 1.2f) }
+        };
+
+        // Golpes de machado em uso: os gravados, até o número de gatilhos conhecidos.
+        private int AxeAttackCount => axeAttacks != null ? Mathf.Min(axeAttacks.Length, AxeIds.Length) : 0;
+
+        [Tooltip("Quanto a cabeça do machado vai além da mão (m, para a frente): soma ao alcance medido da mão na mira assistida.")]
+        [SerializeField, Min(0f)] private float axeReachBonus = 0.8f;
+
+        [Tooltip("Energia gasta (0 a 1) por golpe de machado.")]
+        [SerializeField, Range(0f, 1f)] private float axeEnergyCost = 0.18f;
+
         [Header("Golpe recebido")]
         [Tooltip("Duração da reação na tela (s), gravada pelo menu Setup Player Model. 0 = sem clipe de reação (só tira vida).")]
         [SerializeField, Min(0f)] private float hurtSeconds = 0.6f;
@@ -143,6 +234,26 @@ namespace PROCEDURAL_GAME.Player
         private float recoveryAt;
         private bool hasAttackingParameter;
         private bool hasHurtParameter;
+        private bool hasStompParameter;
+        private bool hasAxeParameters;
+        private PlayerCameraController cameraController;
+        private PlayerWeapon weapon;
+        private int axeComboIndex;
+
+        // Golpe em curso é de arma: o acerto segue a lâmina (base e ponta), não a mão.
+        private bool weaponStrike;
+        private Vector3 lastBladeBase;
+
+        // Mira assistida do golpe em curso: alvo (até o impacto: giro e passo), alvo do acerto (até o fim do golpe), alcance do golpe,
+        // passo já dado e velocidade do giro.
+        private IAimTarget aimTarget;
+        private IAimTarget strikeTarget;
+        private Vector2 aimReach;
+        private bool aimIsStomp;
+        private bool aimUsesTravel;
+        private Vector3 approachApplied;
+        private float aimTurnSpeed;
+        private readonly RaycastHit[] sightHits = new RaycastHit[8];
         private bool dead;
 
         // Golpe em curso: membro, dano, começo do impacto, ponto do membro no frame anterior e quem já foi acertado.
@@ -159,7 +270,11 @@ namespace PROCEDURAL_GAME.Player
         private float invulnerableUntil;
         private readonly Collider[] strikeHits = new Collider[12];
 
-        // Avanço do uppercut: acompanhando, já achou o estado no Animator, último ponto aplicado (m, no espaço do corpo) e prazo para achar.
+        // Avanço do golpe (uppercut, pisão): estado acompanhado, curvas, já achou o estado no Animator, último ponto aplicado (m, no espaço
+        // do corpo) e prazo para achar.
+        private int travelStateHash;
+        private AnimationCurve travelCurveX;
+        private AnimationCurve travelCurveZ;
         private bool travelTracking;
         private bool travelStarted;
         private Vector2 travelLast;
@@ -190,12 +305,18 @@ namespace PROCEDURAL_GAME.Player
             // Controller antigo (antes de rodar o menu de novo) não tem o parâmetro: não o escreve (evita avisos).
             hasAttackingParameter = animator != null && PlayerAnimator.HasParameter(animator, AttackingId);
             hasHurtParameter = animator != null && PlayerAnimator.HasParameter(animator, HurtId);
+            hasStompParameter = animator != null && PlayerAnimator.HasParameter(animator, StompId);
+            hasAxeParameters = animator != null && PlayerAnimator.HasParameter(animator, AxeIds[0]);
+            weapon = GetComponent<PlayerWeapon>();
         }
 
         private void Start()
         {
             world = FindObjectOfType<WorldGenerator>();
+            cameraController = FindObjectOfType<PlayerCameraController>();
         }
+
+        private bool CanStomp => hasStompParameter && stompSeconds > 0.05f;
 
         private void OnEnable()
         {
@@ -219,6 +340,7 @@ namespace PROCEDURAL_GAME.Player
 
                 if (attacking)
                 {
+                    UpdateAim();
                     ReadAttackInput();
                     if (TryCancelAttack()) return;
                     UpdateAttackChain();
@@ -230,8 +352,8 @@ namespace PROCEDURAL_GAME.Player
 
             UpdateAvailable();
 
-            // JumpAllowed é falso no ar e durante o pouso: não ataca nesses momentos.
-            if (input.AttackPressed && movement.JumpAllowed) StartAttack();
+            // JumpAllowed é falso no ar e durante o pouso: não ataca nesses momentos. Sacando ou guardando a arma também não.
+            if (input.AttackPressed && movement.JumpAllowed && (weapon == null || !weapon.IsBusy)) StartAttack();
         }
 
         // Depois do Animator: a mão/pé já está na pose deste frame.
@@ -252,7 +374,7 @@ namespace PROCEDURAL_GAME.Player
         {
             if (!travelTracking) return;
 
-            if (!TryGetStatePhase(UppercutStateHash, out float phase))
+            if (!TryGetStatePhase(travelStateHash, out float phase))
             {
                 // Saiu do estado (ou nunca entrou dentro do prazo): para.
                 if (travelStarted || Time.time > travelDeadline) travelTracking = false;
@@ -266,7 +388,7 @@ namespace PROCEDURAL_GAME.Player
             }
 
             phase = Mathf.Clamp01(phase);
-            Vector2 offset = new Vector2(uppercutTravelX.Evaluate(phase), uppercutTravelZ.Evaluate(phase));
+            Vector2 offset = new Vector2(travelCurveX.Evaluate(phase), travelCurveZ.Evaluate(phase));
             Vector2 delta = offset - travelLast;
             travelLast = offset;
             if (delta.sqrMagnitude < 1e-10f) return;
@@ -298,7 +420,19 @@ namespace PROCEDURAL_GAME.Player
             return true;
         }
 
-        private bool HasUppercutTravel => uppercutTravelX != null && uppercutTravelZ != null && uppercutTravelX.length >= 2 && uppercutTravelZ.length >= 2;
+        private static bool HasTravel(AnimationCurve x, AnimationCurve z) => x != null && z != null && x.length >= 2 && z.length >= 2;
+
+        // Começa a acompanhar o avanço do clipe do golpe (a cápsula anda junto com a animação). Sem curva, o golpe fica no lugar.
+        private void StartTravel(int stateHash, AnimationCurve x, AnimationCurve z)
+        {
+            travelStateHash = stateHash;
+            travelCurveX = x;
+            travelCurveZ = z;
+            travelTracking = HasTravel(x, z);
+            travelStarted = false;
+            travelLast = Vector2.zero;
+            travelDeadline = Time.time + TravelStartTimeout;
+        }
 
         /// <summary>
         /// Na janela de impacto, varre a cápsula entre a posição do membro no frame anterior e a atual: golpe rápido não atravessa o alvo
@@ -306,16 +440,54 @@ namespace PROCEDURAL_GAME.Player
         /// </summary>
         private void UpdateStrike()
         {
-            if (strikeBone == null || Time.time < impactStartAt || Time.time > recoveryAt)
+            bool bladeReady = weaponStrike && weapon != null;
+            if ((!bladeReady && strikeBone == null) || Time.time < impactStartAt || Time.time > recoveryAt)
             {
                 hasLastStrikePoint = false;
                 return;
             }
 
-            Vector3 point = strikeBone.position;
-            if (!hasLastStrikePoint) lastStrikePoint = point;
+            // Arma: a ponta da lâmina varre o espaço entre frames e o fio inteiro (base -> ponta) conta no frame. Mão/pé: só o membro.
+            Vector3 point = bladeReady ? weapon.BladeTip : strikeBone.position;
+            Vector3 bladeBasePoint = bladeReady ? weapon.BladeBase : point;
+            float radius = bladeReady ? weapon.BladeRadius : strikeRadius;
+            if (!hasLastStrikePoint)
+            {
+                lastStrikePoint = point;
+                lastBladeBase = bladeBasePoint;
+            }
 
-            int count = Physics.OverlapCapsuleNonAlloc(lastStrikePoint, point, strikeRadius, strikeHits, ~0, QueryTriggerInteraction.Ignore);
+            StrikeCapsule(lastStrikePoint, point, radius);
+            if (bladeReady)
+            {
+                StrikeCapsule(bladeBasePoint, point, radius);
+                StrikeCapsule(lastBladeBase, bladeBasePoint, radius);
+            }
+
+            // O alvo da mira também pela distância ao CORPO: caída, o corpo deitado fica longe da cápsula de pé (que nem segura o jogador).
+            if (strikeTarget != null && strikeTarget.IsAimable)
+            {
+                IHittable aimed = strikeTarget.Hittable;
+                Vector3 middle = (lastStrikePoint + point) * 0.5f;
+                float distance = Mathf.Min(strikeTarget.DistanceToBody(point), strikeTarget.DistanceToBody(middle));
+                if (bladeReady) distance = Mathf.Min(distance, strikeTarget.DistanceToBody((bladeBasePoint + point) * 0.5f));
+
+                if (aimed != null && !struck.Contains(aimed) && distance <= radius)
+                {
+                    struck.Add(aimed);
+                    aimed.ReceiveHit(strikeDamage, transform.position);
+                }
+            }
+
+            lastStrikePoint = point;
+            lastBladeBase = bladeBasePoint;
+            hasLastStrikePoint = true;
+        }
+
+        // Acerta o que encostar na cápsula a..b (cada alvo uma vez por golpe; o próprio Player não conta).
+        private void StrikeCapsule(Vector3 a, Vector3 b, float radius)
+        {
+            int count = Physics.OverlapCapsuleNonAlloc(a, b, radius, strikeHits, ~0, QueryTriggerInteraction.Ignore);
             for (int i = 0; i < count; i++)
             {
                 Collider hit = strikeHits[i];
@@ -327,9 +499,6 @@ namespace PROCEDURAL_GAME.Player
                 struck.Add(target);
                 target.ReceiveHit(strikeDamage, transform.position);
             }
-
-            lastStrikePoint = point;
-            hasLastStrikePoint = true;
         }
 
         /// <summary>
@@ -357,11 +526,14 @@ namespace PROCEDURAL_GAME.Player
             attackQueued = false;
             jumpQueued = false;
             strikeBone = null;
+            EndAim(true);
             SetAttacking(false);
 
             animator.ResetTrigger(HookId);
             animator.ResetTrigger(KickId);
             animator.ResetTrigger(UppercutId);
+            if (hasStompParameter) animator.ResetTrigger(StompId);
+            if (hasAxeParameters) foreach (int axeId in AxeIds) animator.ResetTrigger(axeId);
             animator.ResetTrigger(CollectId);
             animator.SetTrigger(HurtId);
 
@@ -423,6 +595,7 @@ namespace PROCEDURAL_GAME.Player
             strikeBone = null;
             attackQueued = false;
             jumpQueued = false;
+            EndAim(true);
             SetAttacking(false);
         }
 
@@ -456,29 +629,71 @@ namespace PROCEDURAL_GAME.Player
 
         private void StartAttack()
         {
-            if (!stats.TrySpendEnergy(attackEnergyCost))
+            // Com o machado na mão (e o controller com os golpes dele) a sequência é a do machado.
+            bool axeArmed = weapon != null && weapon.IsArmed && hasAxeParameters && AxeAttackCount > 0;
+            if (axeArmed && axeComboIndex >= AxeAttackCount) axeComboIndex = 0;
+
+            if (!stats.TrySpendEnergy(axeArmed ? axeEnergyCost : attackEnergyCost))
             {
                 Message?.Invoke("Sem energia");
                 return;
             }
 
-            if (Time.time > attackEndsAt + comboResetSeconds) comboIndex = 0;
+            if (Time.time > attackEndsAt + comboResetSeconds)
+            {
+                comboIndex = 0;
+                axeComboIndex = 0;
+            }
 
             // Em 1ª pessoa o chute fica de fora (a perna subindo na frente da câmera não fica bom): só gancho e uppercut, alternados.
             if (comboIndex == 1 && movement.FaceCamera) comboIndex = 2;
+
+            // Mira assistida: o alvo decide para onde o golpe vai; contra a zumbi caída o golpe é o pisão (não avança a sequência).
+            IAimTarget target = FindAimTarget();
+            bool stomp = target != null && target.IsLyingDown && CanStomp;
 
             // Ordem: gancho, chute, uppercut (pedido do usuário em 2026-11-17: o direto saiu e o gancho voltou a abrir a sequência).
             // Gancho e uppercut avançam o corpo no próprio clipe e NÃO deixam girar enquanto acontecem (pedido do usuário); o chute deixa.
             float seconds;
             Vector2 window;
             HumanBodyBones limb;
+            Vector2 reach;
             bool canTurn;
-            switch (comboIndex)
+            bool ownTravel = false;
+            weaponStrike = false;
+            switch (stomp ? -1 : axeArmed ? 10 + axeComboIndex : comboIndex)
             {
+                case 10:
+                case 11:
+                case 12:
+                    MeleeAttack axeAttack = axeAttacks[axeComboIndex];
+                    seconds = axeAttack.seconds;
+                    window = axeAttack.hitWindow;
+                    limb = HumanBodyBones.RightHand;
+                    reach = axeAttack.reach + new Vector2(0f, axeReachBonus);
+                    strikeDamage = axeAttack.damage;
+                    canTurn = false;
+                    weaponStrike = true;
+                    animator.SetTrigger(AxeIds[axeComboIndex]);
+                    StartTravel(AxeIds[axeComboIndex], axeAttack.travelX, axeAttack.travelZ);
+                    ownTravel = travelTracking;
+                    break;
+                case -1:
+                    seconds = stompSeconds;
+                    window = stompHitWindow;
+                    limb = stompLimb;
+                    reach = stompReach;
+                    strikeDamage = stompDamage;
+                    canTurn = false;
+                    animator.SetTrigger(StompId);
+                    StartTravel(StompStateHash, stompTravelX, stompTravelZ);
+                    ownTravel = true;
+                    break;
                 case 0:
                     seconds = hookSeconds;
                     window = hookHitWindow;
                     limb = hookLimb;
+                    reach = hookReach;
                     strikeDamage = hookDamage;
                     canTurn = false;
                     animator.SetTrigger(HookId);
@@ -487,6 +702,7 @@ namespace PROCEDURAL_GAME.Player
                     seconds = kickSeconds;
                     window = kickHitWindow;
                     limb = kickLimb;
+                    reach = kickReach;
                     strikeDamage = kickDamage;
                     canTurn = true;
                     animator.SetTrigger(KickId);
@@ -495,14 +711,14 @@ namespace PROCEDURAL_GAME.Player
                     seconds = uppercutSeconds;
                     window = uppercutHitWindow;
                     limb = uppercutLimb;
+                    reach = uppercutReach;
                     strikeDamage = uppercutDamage;
                     canTurn = false;
                     animator.SetTrigger(UppercutId);
 
                     // A cápsula acompanha o avanço do clipe (ver UpdateActionTravel).
-                    travelTracking = HasUppercutTravel;
-                    travelStarted = false;
-                    travelDeadline = Time.time + TravelStartTimeout;
+                    StartTravel(UppercutStateHash, uppercutTravelX, uppercutTravelZ);
+                    ownTravel = true;
                     break;
             }
 
@@ -511,7 +727,9 @@ namespace PROCEDURAL_GAME.Player
             hasLastStrikePoint = false;
             struck.Clear();
 
-            comboIndex = (comboIndex + 1) % 3;
+            if (stomp) { }
+            else if (axeArmed) axeComboIndex = (axeComboIndex + 1) % AxeAttackCount;
+            else comboIndex = (comboIndex + 1) % 3;
             attacking = true;
             jumpQueued = false;
             attackEndsAt = Time.time + seconds;
@@ -519,7 +737,187 @@ namespace PROCEDURAL_GAME.Player
             SetAttacking(true);
             // Durante o golpe (e a espera depois dele) o corpo não anda; só o chute deixa virar para mudar a direção do ataque.
             Lock(seconds + attackRecovery, canTurn);
+            BeginAim(target, reach, stomp, ownTravel);
         }
+
+        // ---------------------------------------------------------------------------------------------------------------
+        // Mira assistida
+        // ---------------------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Alvo do golpe: a zumbi viva de MENOR ÂNGULO a partir da direção de referência (3ª pessoa: a manete inclinada; solta, a frente do
+        /// corpo; 1ª pessoa: a câmera, num cone estreito), até <see cref="assistRange"/> m, sem tronco ou pedra no caminho. A distância entra
+        /// como desempate (<see cref="assistDistanceWeight"/>). Nulo = nenhum: o golpe vai para onde já iria.
+        /// </summary>
+        private IAimTarget FindAimTarget()
+        {
+            Vector3 forward = Flat(transform.forward);
+            Vector3 reference;
+            float maxAngle;
+
+            if (movement.FaceCamera && movement.CameraTransform != null)
+            {
+                reference = Flat(movement.CameraTransform.forward);
+                maxAngle = firstPersonAssistAngle;
+            }
+            else
+            {
+                Vector3 stick = movement.StickDirection;
+                reference = stick.sqrMagnitude > MoveCancelThreshold * MoveCancelThreshold ? Flat(stick) : forward;
+                maxAngle = assistMaxAngle;
+            }
+
+            if (reference.sqrMagnitude < 1e-4f) reference = forward;
+
+            IAimTarget best = null;
+            float bestScore = float.MaxValue;
+            IReadOnlyList<IAimTarget> all = AimTargets.All;
+
+            for (int i = 0; i < all.Count; i++)
+            {
+                IAimTarget candidate = all[i];
+                if (candidate == null || !candidate.IsAimable) continue;
+
+                Vector3 to = Flat(candidate.AimPoint - transform.position);
+                float distance = to.magnitude;
+                if (distance > assistRange + candidate.AimRadius) continue;
+
+                float angle = distance < 0.05f ? 0f : Vector3.Angle(reference, to);
+                if (angle > maxAngle) continue;
+
+                float score = angle / Mathf.Max(1f, maxAngle) + assistDistanceWeight * distance / Mathf.Max(0.1f, assistRange);
+                if (score >= bestScore || !HasLineOfSight(candidate)) continue;
+
+                bestScore = score;
+                best = candidate;
+            }
+
+            return best;
+        }
+
+        // Linha do meio do corpo do Player ao alvo sem tronco/pedra no meio (o relevo do terreno não conta: uma lombada não esconde ninguém).
+        private bool HasLineOfSight(IAimTarget candidate)
+        {
+            Vector3 from = transform.position;
+            Vector3 to = candidate.AimPoint + Vector3.up * 0.3f;
+            Vector3 delta = to - from;
+            float length = delta.magnitude;
+            if (length < 0.05f) return true;
+
+            int count = Physics.RaycastNonAlloc(from, delta / length, sightHits, length, ~0, QueryTriggerInteraction.Ignore);
+            for (int i = 0; i < count; i++)
+            {
+                Collider hit = sightHits[i].collider;
+                if (hit.transform.IsChildOf(transform)) continue;
+                if (candidate.Root != null && hit.transform.IsChildOf(candidate.Root)) continue;
+                if (hit.TryGetComponent(out WalkableSurface surface) && surface.IsTerrain) continue;
+                return false;
+            }
+
+            return true;
+        }
+
+        // ownTravel: o golpe anda pelo próprio clipe (uppercut, pisão): o avanço já feito sai do que falta para o alcance.
+        private void BeginAim(IAimTarget target, Vector2 reach, bool stomp, bool ownTravel)
+        {
+            aimUsesTravel = ownTravel;
+            aimTarget = target;
+            strikeTarget = target;
+            aimReach = reach;
+            aimIsStomp = stomp;
+            approachApplied = Vector3.zero;
+
+            if (target == null)
+            {
+                movement.ClearActionFacing();
+                return;
+            }
+
+            // Giro em ~assistTurnSeconds, rápido e com velocidade constante (sem estalo).
+            Vector3 to = Flat(target.AimPoint - transform.position);
+            float angle = to.sqrMagnitude > 1e-4f ? Vector3.Angle(Flat(transform.forward), to) : 0f;
+            aimTurnSpeed = Mathf.Max(360f, angle / assistTurnSeconds);
+
+            // 1ª pessoa: o corpo acompanha a câmera, então a câmera também vira (pouco: o cone é estreito).
+            if (movement.FaceCamera && cameraController != null && to.sqrMagnitude > 1e-4f)
+            {
+                cameraController.TurnTowardsYaw(Quaternion.LookRotation(to).eulerAngles.y, assistTurnSeconds);
+            }
+
+            UpdateAim();
+        }
+
+        /// <summary>
+        /// Até o começo do impacto: vira o corpo para o alvo e chega o passo que falta para o membro que golpeia (alcance medido) cair nele.
+        /// Recalculado a cada frame (o alvo pode andar ou cair); o passo é distribuído pelo tempo que falta até o impacto, então termina
+        /// exatamente nele. Nunca recua num soco; no pisão corrige um pouco para o lado e para trás, para o pé cair no tronco.
+        /// </summary>
+        private void UpdateAim()
+        {
+            if (aimTarget == null) return;
+
+            if (!aimTarget.IsAimable || Time.time >= impactStartAt)
+            {
+                EndAim(false);
+                return;
+            }
+
+            Vector3 targetPoint = aimTarget.AimPoint;
+            Vector3 to = Flat(targetPoint - transform.position);
+            if (to.sqrMagnitude < 1e-4f) return;
+
+            Vector3 direction = to.normalized;
+            movement.SetActionFacing(direction, aimTurnSpeed);
+
+            if (assistMaxApproach <= 0f) return;
+
+            // Onde o membro vai estar no impacto, a partir daqui, já virado para o alvo (o avanço do clipe já andado sai da conta).
+            Vector2 remainingReach = aimReach - (aimUsesTravel && travelTracking ? travelLast : Vector2.zero);
+            Vector3 strikeOffset = Quaternion.LookRotation(direction) * new Vector3(remainingReach.x, 0f, remainingReach.y);
+
+            // De pé, o membro entra strikeDepth do raio do alvo; caída, o ponto já é o tronco.
+            Vector3 goal = Flat(targetPoint) - direction * (aimTarget.AimRadius * (1f - strikeDepth));
+            Vector3 needed = goal - (Flat(transform.position) + strikeOffset);
+
+            float ahead = Vector3.Dot(needed, direction);
+            Vector3 side = needed - direction * ahead;
+            if (aimIsStomp)
+            {
+                ahead = Mathf.Max(ahead, -stompMaxSideStep);
+                side = Vector3.ClampMagnitude(side, stompMaxSideStep);
+            }
+            else
+            {
+                ahead = Mathf.Max(0f, ahead);
+                side = Vector3.zero;
+            }
+
+            Vector3 total = direction * ahead + side;
+            float budget = Mathf.Max(0f, assistMaxApproach - approachApplied.magnitude);
+            total = Vector3.ClampMagnitude(total, budget);
+            if (total.sqrMagnitude < 1e-6f) return;
+
+            // Distribui o que falta pelo tempo até o impacto: chega junto com o golpe.
+            float remaining = impactStartAt - Time.time;
+            Vector3 step = total * Mathf.Clamp01(Time.deltaTime / Mathf.Max(remaining, Time.deltaTime));
+            movement.AddActionMotion(step);
+            approachApplied += step;
+        }
+
+        // Fim do giro/passo da mira (no impacto, ou o golpe acabou). allDone = o golpe acabou: o alvo do acerto também sai.
+        private void EndAim(bool allDone)
+        {
+            if (aimTarget != null || allDone) movement.ClearActionFacing();
+            aimTarget = null;
+            if (allDone) strikeTarget = null;
+        }
+
+        private static Vector3 Flat(Vector3 vector)
+        {
+            vector.y = 0f;
+            return vector;
+        }
+
 
         private void Lock(float seconds, bool canTurn)
         {
@@ -536,6 +934,7 @@ namespace PROCEDURAL_GAME.Player
 
             // Nadando não dá para agachar: nada de beber ou pegar.
             if (movement.IsSwimming) Available = Interaction.None;
+            else if (weapon != null && weapon.CanPickUp) Available = Interaction.PickUpWeapon;
             else if (pickups != null && pickups.TryFindNearest(transform.position, pickupReach, out nearbyPickup)) Available = Interaction.Eat;
             else Available = stats.CanDrink ? Interaction.Drink : Interaction.None;
         }
@@ -546,6 +945,11 @@ namespace PROCEDURAL_GAME.Player
             {
                 stats.Drink();
                 Message?.Invoke("Você bebeu água");
+            }
+            else if (pendingEffect == Interaction.PickUpWeapon)
+            {
+                if (weapon != null) weapon.PickUp();
+                Message?.Invoke("Você pegou o machado");
             }
             else if (pendingEffect == Interaction.Eat)
             {
@@ -566,6 +970,7 @@ namespace PROCEDURAL_GAME.Player
             movement.ActionLocked = true;
             movement.TurnWhileLocked = false;
             attacking = false;
+            EndAim(true);
             SetAttacking(false);
 
             // O ajuste dos pés ao chão puxaria as pernas do corpo caído.

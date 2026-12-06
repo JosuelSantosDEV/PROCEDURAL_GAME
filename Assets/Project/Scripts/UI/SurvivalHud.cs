@@ -121,7 +121,8 @@ namespace PROCEDURAL_GAME.UI
 
             shownInteraction = interaction;
             interactButton.SetActive(interaction != PlayerActions.Interaction.None);
-            interactLabel.text = interaction == PlayerActions.Interaction.Eat ? "COMER" : "BEBER";
+            interactLabel.text = interaction == PlayerActions.Interaction.Eat ? "COMER"
+                : interaction == PlayerActions.Interaction.PickUpWeapon ? "PEGAR" : "BEBER";
         }
 
         private void ShowMessage(string text)
