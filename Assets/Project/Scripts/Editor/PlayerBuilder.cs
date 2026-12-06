@@ -218,7 +218,12 @@ namespace PROCEDURAL_GAME.EditorTools
         // Velocidades aprovadas pelo usuário em teste no aparelho (m/s). Só mudam aqui se o ritmo dos passos ficar fora de
         // [MinCadence, MaxCadence] em relação à velocidade natural do clipe (medida em MeasureBodyVelocities): aí são trazidas para dentro
         // do limite, para os pés não deslizarem.
-        private const float TunedWalkSpeed = 5.5f;
+        // Andar: 4,5 m/s (2026-12-06, pedido do usuário: 50% mais rápido que os 3 m/s da rodada anterior, com a animação mais rápida para
+        // não parecer arrastar). O ritmo dos passos é velocidade ÷ natural do clipe (~1,45 com a natural medida de ~3,1 m/s): os pés
+        // acompanham o chão. Até 2026-12-06 era 5,5 aprovado, que o limite de ritmo 1,35 trazia para 4 m/s.
+        private const float TunedWalkSpeed = 4.5f;
+        // Ritmo máximo dos passos do ANDAR em relação ao natural (o da corrida continua MaxCadence). O PlayerAnimator limita a 1,5.
+        private const float MaxWalkCadence = 1.5f;
         // Corrida 15% mais lenta (pedido do usuário em 2026-11-17): era 10 m/s. A zumbi tem teto de corrida abaixo disto (Zombie.maxRunSpeed).
         private const float TunedSprintSpeed = 8.5f;
         private const float MinCadence = 0.75f;
@@ -259,7 +264,7 @@ namespace PROCEDURAL_GAME.EditorTools
 
             float walkNatural = MeasureLocomotion(modelAsset, walkClips, "andar", FallbackWalkNaturalSpeed, out float[] walkScales) * PlayerScale;
             float runNatural = MeasureLocomotion(modelAsset, runClips, "correr", FallbackRunNaturalSpeed, out float[] runScales) * PlayerScale;
-            float walkSpeed = RoundToHalf(Mathf.Clamp(TunedWalkSpeed, walkNatural * MinCadence, walkNatural * MaxCadence));
+            float walkSpeed = RoundToHalf(Mathf.Clamp(TunedWalkSpeed, walkNatural * MinCadence, walkNatural * MaxWalkCadence));
             float sprintSpeed = RoundToHalf(Mathf.Clamp(TunedSprintSpeed, runNatural * MinCadence, runNatural * MaxCadence));
 
             // Idles que se alternam parado: o do Player (índice 0, também usado na mistura parado -> correndo) + os do pacote Burak Uzun.
@@ -398,6 +403,8 @@ namespace PROCEDURAL_GAME.EditorTools
 
             // Fica no objeto do Animator: o callback OnAnimatorIK só chega a ele.
             GetOrAdd<PlayerFootIK>(model.transform);
+            // Mão até o objeto ao pegar do chão (IK na camada 0, só no agachar).
+            GetOrAdd<PlayerHandReachIK>(model.transform);
 
             ApplyMovement(movement, walkSpeed, sprintSpeed, standingWindUp);
             ApplyRoll(movement, rollClip, roll);
@@ -407,6 +414,8 @@ namespace PROCEDURAL_GAME.EditorTools
             SerializedObject animatorSo = new SerializedObject(playerAnimator);
             animatorSo.FindProperty("animator").objectReferenceValue = animator;
             animatorSo.FindProperty("minCadence").floatValue = 0.45f;
+            // O andar usa ritmo até MaxWalkCadence (a cena tinha 1,35: acima disso os pés deslizariam).
+            animatorSo.FindProperty("maxCadence").floatValue = Mathf.Max(MaxWalkCadence, 1.35f);
             animatorSo.FindProperty("jumpLeavePhase").floatValue = jumpPhases.leave;
             animatorSo.FindProperty("jumpApexPhase").floatValue = jumpPhases.apex;
             animatorSo.FindProperty("jumpLandPhase").floatValue = jumpPhases.land;
@@ -441,6 +450,11 @@ namespace PROCEDURAL_GAME.EditorTools
             actionsSo.FindProperty("uppercutSeconds").floatValue = actionClips.uppercut.length / AttackSpeed(actionClips.uppercut, UppercutTargetSeconds);
             actionsSo.FindProperty("deathSeconds").floatValue = actionClips.death.length;
             actionsSo.FindProperty("crouchDownSeconds").floatValue = actionClips.crouchDown.length;
+            // Onde cada mão fica no ponto mais baixo do agachar: o corpo se posiciona para ela cair no objeto (pegar do chão).
+            actionsSo.FindProperty("pickupHandReachRight").vector2Value = MeasureStrikeReach(modelAsset, actionClips.crouchDown, "agachar (mão direita)",
+                HumanBodyBones.RightHand, 1f, null, null, new Vector2(0.25f, 0.55f));
+            actionsSo.FindProperty("pickupHandReachLeft").vector2Value = MeasureStrikeReach(modelAsset, actionClips.crouchDown, "agachar (mão esquerda)",
+                HumanBodyBones.LeftHand, 1f, null, null, new Vector2(-0.25f, 0.55f));
             actionsSo.FindProperty("crouchUpSeconds").floatValue = actionClips.crouchUp.length;
             actionsSo.FindProperty("hookHitWindow").vector2Value = hookWindow;
             actionsSo.FindProperty("kickHitWindow").vector2Value = kickWindow;

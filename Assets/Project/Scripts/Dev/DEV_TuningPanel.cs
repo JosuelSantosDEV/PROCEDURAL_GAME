@@ -2,6 +2,7 @@
 using System;
 using System.Globalization;
 using System.Text;
+using PROCEDURAL_GAME.Effects;
 using PROCEDURAL_GAME.Enemies;
 using PROCEDURAL_GAME.Player;
 using PROCEDURAL_GAME.UI;
@@ -137,6 +138,7 @@ namespace PROCEDURAL_GAME.DevTools
             DEV_BuildGeneral();
             DEV_BuildWeapon();
             DEV_BuildZombie();
+            DEV_BuildBlood();
         }
 
         private void DEV_Section(string title)
@@ -167,11 +169,35 @@ namespace PROCEDURAL_GAME.DevTools
                 Button lake = UiKit.CreateButton(content, "GoToLake", "IR AO LAGO MAIS PRÓXIMO", new Vector2(0f, 80f), 32, DEV_GoToNearestLake);
                 UiKit.SetLayout(lake.gameObject, preferredHeight: 80f, flexibleWidth: 1f);
             }
+
+            DEV_BuildGroundAlternate();
         }
 
-        // Machado: dar (já guardado nas costas), sacar/guardar e a posição na mão e nas costas em 3D (posição e giro), ao vivo. Com o
-        // painel aberto o corpo fica parado: para ajustar na mão, saque antes; para ajustar nas costas, guarde antes. COPIAR VALORES leva
-        // os números para eu gravar como padrão.
+        // Chão com textura alternada (ex.: folhas x chão de floresta na zona de outono): só uma, só a outra ou as duas intercaladas.
+        private void DEV_BuildGroundAlternate()
+        {
+            string[] names = world != null ? world.DEV_GroundAlternateNames : null;
+            if (names == null) return;
+
+            DEV_Section("CHÃO (TEXTURA ALTERNADA)");
+            RectTransform row = UiKit.CreateRect(content, "GroundAlternate");
+            UiKit.AddHorizontalLayout(row.gameObject, 12f, TextAnchor.MiddleCenter);
+            UiKit.SetLayout(row.gameObject, preferredHeight: 80f);
+            UiKit.CreateButton(row, "Base", DEV_ShortName(names[0]), new Vector2(270f, 80f), 26, () => DEV_SetGroundAlternate(1));
+            UiKit.CreateButton(row, "Alternate", DEV_ShortName(names[1]), new Vector2(270f, 80f), 26, () => DEV_SetGroundAlternate(2));
+            UiKit.CreateButton(row, "Both", "INTERCALADAS", new Vector2(270f, 80f), 26, () => DEV_SetGroundAlternate(0));
+        }
+
+        private static string DEV_ShortName(string textureName) => textureName.Replace('_', ' ').ToUpperInvariant();
+
+        private void DEV_SetGroundAlternate(int mode)
+        {
+            world.DEV_GroundAlternateMode = mode;
+            string[] names = world.DEV_GroundAlternateNames;
+            statusText.text = mode == 0 ? "Chão: as duas intercaladas" : $"Chão: só {(mode == 1 ? names[0] : names[1])}";
+        }
+
+        // Machado: dar (já guardado nas costas) e sacar/guardar. (Os ajustes de posição na mão e nas costas saíram: valores já calibrados.)
         private void DEV_BuildWeapon()
         {
             PlayerWeapon weapon = FindObjectOfType<PlayerWeapon>();
@@ -186,34 +212,54 @@ namespace PROCEDURAL_GAME.DevTools
                 DEV_Close();
             });
             UiKit.SetLayout(give.gameObject, preferredHeight: 80f, flexibleWidth: 1f);
-
-            float[] moveDown = { -0.05f, -0.01f }, moveUp = { 0.01f, 0.05f };
-            float[] turnDown = { -15f, -5f }, turnUp = { 5f, 15f };
-
-            DEV_Section("Na mão (eixos do machado: lado, cabo, gume)");
-            DEV_CreateVectorSteppers("Pos", () => weapon.GripOffset, v => weapon.GripOffset = v, new[] { "x lado", "y cabo", "z gume" }, "0.00", moveDown, moveUp);
-            DEV_CreateVectorSteppers("Giro", () => weapon.GripEuler, v => weapon.GripEuler = v, new[] { "x", "y", "z" }, "0", turnDown, turnUp);
-
-            DEV_Section("Nas costas (posição nos eixos do corpo; giro nos do machado)");
-            DEV_CreateVectorSteppers("Pos", () => weapon.HolsterOffset, v => weapon.HolsterOffset = v, new[] { "x direita", "y cima", "z frente" }, "0.00", moveDown, moveUp);
-            DEV_CreateVectorSteppers("Giro", () => weapon.HolsterEuler, v => weapon.HolsterEuler = v, new[] { "x", "y", "z" }, "0", turnDown, turnUp);
         }
 
-        // Três linhas (x, y, z) que mexem num Vector3.
-        private void DEV_CreateVectorSteppers(string prefix, Func<Vector3> get, Action<Vector3> set, string[] axisNames, string format, float[] down, float[] up)
+        // Sangue: escala de respingos e manchas (multiplica a do BloodLibrary) e testes que fecham o painel para a animação andar.
+        private void DEV_BuildBlood()
         {
-            for (int axis = 0; axis < 3; axis++)
+            if (FindObjectOfType<BloodEffects>() == null) return;
+
+            DEV_Section("SANGUE");
+            DEV_CreateStepper("Escala", BloodEffects.DEV_ScaleMultiplier, "0.00", new[] { -0.25f, -0.05f }, new[] { 0.05f, 0.25f },
+                value => BloodEffects.DEV_ScaleMultiplier = Mathf.Clamp(value, 0.1f, 4f), () => BloodEffects.DEV_ScaleMultiplier);
+
+            RectTransform row = UiKit.CreateRect(content, "BloodTests");
+            UiKit.AddHorizontalLayout(row.gameObject, 12f, TextAnchor.MiddleCenter);
+            UiKit.SetLayout(row.gameObject, preferredHeight: 80f);
+            UiKit.CreateButton(row, "Light", "SOCO", new Vector2(200f, 80f), 30, () => DEV_TestBlood(BloodHit.Light));
+            UiKit.CreateButton(row, "Heavy", "MACHADO", new Vector2(220f, 80f), 30, () => DEV_TestBlood(BloodHit.Heavy));
+            UiKit.CreateButton(row, "Fatal", "FATAL", new Vector2(200f, 80f), 30, () => DEV_TestBlood(BloodHit.Fatal));
+            UiKit.CreateButton(row, "Screen", "TELA", new Vector2(200f, 80f), 30, () =>
             {
-                int index = axis;
-                DEV_CreateStepper($"{prefix} {axisNames[index]}", get()[index], format, down, up,
-                    value =>
-                    {
-                        Vector3 v = get();
-                        v[index] = value;
-                        set(v);
-                    },
-                    () => get()[index]);
-            }
+                DEV_Close();
+                BloodEffects.ScreenHit(1f);
+            });
+
+            // Reflexo (brilho molhado): dependendo do ângulo o sangue ficava branco. Vale na hora (respingos e manchas já no chão).
+            RectTransform reflectionRow = UiKit.CreateRect(content, "BloodReflection");
+            UiKit.AddHorizontalLayout(reflectionRow.gameObject, 12f, TextAnchor.MiddleCenter);
+            UiKit.SetLayout(reflectionRow.gameObject, preferredHeight: 80f);
+            UiKit.CreateButton(reflectionRow, "NoReflection", "SEM REFLEXO", new Vector2(270f, 80f), 30, () => DEV_SetBloodReflection(0f));
+            UiKit.CreateButton(reflectionRow, "HalfReflection", "REFLEXO 50%", new Vector2(270f, 80f), 30, () => DEV_SetBloodReflection(0.5f));
+            UiKit.CreateButton(reflectionRow, "FullReflection", "REFLEXO 100%", new Vector2(270f, 80f), 30, () => DEV_SetBloodReflection(1f));
+        }
+
+        private void DEV_SetBloodReflection(float value)
+        {
+            BloodEffects.SetReflection(value);
+            statusText.text = $"Reflexo do sangue: {Mathf.RoundToInt(BloodEffects.Reflection * 100f)}%";
+        }
+
+        // Respingo 2,5 m à frente do Player, na altura do peito, jogado para a frente e um pouco para o lado (visível de trás).
+        private void DEV_TestBlood(BloodHit kind)
+        {
+            GameObject player = GameObject.FindGameObjectWithTag("Player");
+            if (player == null) return;
+
+            DEV_Close();
+            Vector3 forward = Vector3.ProjectOnPlane(player.transform.forward, Vector3.up).normalized;
+            Vector3 point = player.transform.position + forward * 2.5f + Vector3.up * 0.6f;
+            BloodEffects.Hit(point, forward + player.transform.right * 0.4f + Vector3.up * 0.2f, kind);
         }
 
         // Noite de teste (até existir o ciclo de dia e noite): escurece sol, ambiente, neblina e céu; desligar devolve os valores.
@@ -435,15 +481,9 @@ namespace PROCEDURAL_GAME.DevTools
         {
             StringBuilder text = new StringBuilder();
 
-            PlayerWeapon weapon = FindObjectOfType<PlayerWeapon>();
-            if (weapon != null)
+            if (FindObjectOfType<BloodEffects>() != null)
             {
-                text.Append(string.Format(CultureInfo.InvariantCulture,
-                    "Machado na mão: pos ({0:0.00}; {1:0.00}; {2:0.00}) m, giro ({3:0}; {4:0}; {5:0}) graus\n",
-                    weapon.GripOffset.x, weapon.GripOffset.y, weapon.GripOffset.z, weapon.GripEuler.x, weapon.GripEuler.y, weapon.GripEuler.z));
-                text.Append(string.Format(CultureInfo.InvariantCulture,
-                    "Machado nas costas: pos ({0:0.00}; {1:0.00}; {2:0.00}) m, giro ({3:0}; {4:0}; {5:0}) graus\n",
-                    weapon.HolsterOffset.x, weapon.HolsterOffset.y, weapon.HolsterOffset.z, weapon.HolsterEuler.x, weapon.HolsterEuler.y, weapon.HolsterEuler.z));
+                text.Append(string.Format(CultureInfo.InvariantCulture, "Sangue: escala x{0:0.00}, reflexo {1:0}%\n", BloodEffects.DEV_ScaleMultiplier, BloodEffects.Reflection * 100f));
             }
 
             if (text.Length == 0)

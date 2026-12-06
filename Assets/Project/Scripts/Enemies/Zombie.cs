@@ -1,5 +1,6 @@
 using System;
 using PROCEDURAL_GAME.Core;
+using PROCEDURAL_GAME.Effects;
 using PROCEDURAL_GAME.Player;
 using PROCEDURAL_GAME.World;
 using UnityEngine;
@@ -13,9 +14,8 @@ namespace PROCEDURAL_GAME.Enemies
     /// entra na água. Fica na raiz do prefab; o Animator fica no filho "Model" (controller montado pelo menu Setup Mulher Zumbi).
     /// Regra do projeto: nada de eventos de animação. Cada reação volta ao normal por RELÓGIO (duração do clipe, gravada pelo menu).
     /// COMBATE (fase 3): tem <see cref="maxHealth"/> de vida; cada golpe do jogador (<see cref="ReceiveHit"/>) tira dano e faz ela reagir,
-    /// mas depois de uma reação ela passa <see cref="staggerCooldown"/> sem reagir de novo (só perde vida): sem isso a sequência do
-    /// jogador a prenderia até morrer. Os tapas do ataque acertam o jogador por RELÓGIO nas janelas medidas no clipe pelo menu, se a mão
-    /// chegar perto do corpo dele (<see cref="swipeRadius"/>): dá para esquivar se afastando.
+    /// sempre (só dois acertos a menos de <see cref="staggerCooldown"/> contam como uma reação). Os tapas do ataque acertam o jogador nas janelas medidas no clipe pelo menu (no ponto em que a animação está), se os nós dos dedos
+    /// chegar perto do corpo dele (<see cref="swipeContactDistance"/>): dá para esquivar se afastando.
     /// DEVORAR (quando o tapa dela mata o jogador): termina o golpe, anda devagar até um ponto AO LADO do tronco do corpo caído (linha
     /// quadril-cabeça, do lado mais perto dela, recalculado enquanto o corpo cai), vira de frente para o peito e abaixa para devorar. Sem
     /// conseguir chegar em <see cref="feedTimeout"/>, devora de onde está (nunca trava).
@@ -93,7 +93,7 @@ namespace PROCEDURAL_GAME.Enemies
         private static readonly int ReviveId = Animator.StringToHash("Revive");
         private static readonly int StopAttackId = Animator.StringToHash("StopAttack");
         private static readonly int DieDownId = Animator.StringToHash("DieDown");
-        private static readonly int SettleId = Animator.StringToHash("Settle");
+        private static readonly int StompedId = Animator.StringToHash("Stomped");
         private static readonly int AttackStateHash = Animator.StringToHash("Attack");
 
         // Estados de levantar do chão (EnemyBuilder: a passagem do chão para eles é sempre corte seco, com o corpo realinhado).
@@ -152,6 +152,9 @@ namespace PROCEDURAL_GAME.Enemies
         [Tooltip("Velocidade natural do clipe de andar na escala do prefab (m/s): andando nela, os pés não deslizam. Gravada pelo menu Setup Mulher Zumbi (medida nos pés).")]
         [SerializeField] private float naturalWalkSpeed = 2.4f;
 
+        [Tooltip("Deslocamento do ANDAR em relação ao natural do clipe, com o MESMO ritmo de passos (pedido do usuário em 2026-12-06: andar 25% mais lento, a animação na velocidade de antes). Multiplica a base das velocidades de andar do cérebro (vagar, perseguir, ir devorar) e a natural usada no ritmo, então a razão (o ritmo) não muda. Não mexe na corrida.")]
+        [SerializeField, Range(0.3f, 1.5f)] private float walkStrideScale = 0.75f;
+
         [Tooltip("Velocidade natural do clipe de CORRER na escala do prefab (m/s), medida pelo menu. 0 = sem clipe de corrida (ela só anda).")]
         [SerializeField] private float naturalRunSpeed = 0f;
 
@@ -196,7 +199,7 @@ namespace PROCEDURAL_GAME.Enemies
         [Tooltip("Ponto mais distante que a mão alcança num tapa (x = lado, y = frente; m, a partir do centro dela no início do ataque, já com o avanço do próprio clipe). Medido no clipe pelo menu Setup Mulher Zumbi. Define de que distância ela começa a atacar (AttackStartDistance): antes era um valor fixo de 2,8 m e o 1º golpe saía longe e errava.")]
         [SerializeField] private Vector2 attackReachPoint = new Vector2(0f, 1.3f);
 
-        [Tooltip("Fração do raio do tapa usada como folga: ela começa o ataque com a mão alcançando o corpo do jogador com esta sobra (o tapa conta até 'Swipe Radius').")]
+        [Tooltip("Fração da distância de contato usada como folga: ela começa o ataque com a mão alcançando o corpo do jogador com esta sobra (o tapa conta até 'Swipe Contact Distance').")]
         [SerializeField, Range(0f, 1f)] private float attackReachMargin = 0.5f;
 
         [Tooltip("Até o último tapa, se o jogador está além da distância de ataque (deu um passo para trás), ela avança até esta velocidade (m/s) para a mão continuar alcançando. Fugir de verdade ainda esquiva (o ataque é interrompido).")]
@@ -206,26 +209,44 @@ namespace PROCEDURAL_GAME.Enemies
         [Tooltip("Vida, em unidades de dano dos golpes do jogador (gancho e direto 1, chute 1,5): 4,5 = 4 a 5 golpes.")]
         [SerializeField, Min(0.1f)] private float maxHealth = 4.5f;
 
-        [Tooltip("Intervalo mínimo (s) entre duas reações: dois acertos quase juntos contam como uma reação só.")]
+        [Tooltip("Intervalo mínimo (s) entre duas reações: dois acertos quase juntos contam como uma reação só. Fora isso, TODO golpe faz ela reagir (a 'armadura' depois de 3 reações seguidas saiu a pedido do usuário: como num golpe real).")]
         [SerializeField, Min(0f)] private float staggerCooldown = 0.35f;
 
-        [Tooltip("Reações seguidas antes de ela aguentar firme: cada golpe da sequência do jogador mostra a reação, mas depois desta quantidade ela fica 'Stagger Armor Seconds' sem reagir (sem isso a sequência a prenderia até morrer).")]
-        [SerializeField, Min(1)] private int maxConsecutiveStaggers = 3;
-
-        [Tooltip("Tempo (s) em que ela não reage depois de reagir 'Max Consecutive Staggers' vezes seguidas: os golpes só tiram vida e empurram um pouco, e ela pode atacar.")]
-        [SerializeField, Min(0f)] private float staggerArmorSeconds = 2.5f;
-
-        [Tooltip("Sem reagir por este tempo (s), a contagem de reações seguidas recomeça.")]
-        [SerializeField, Min(0.1f)] private float staggerChainReset = 2f;
-
-        [Tooltip("Recuo (m) ao reagir a um golpe, na direção oposta ao jogador: o choque do golpe.")]
+        [Tooltip("Recuo (m) ao reagir a um golpe, na direção oposta ao jogador: o choque do golpe. Começa no mesmo frame do acerto.")]
         [SerializeField, Min(0f)] private float knockbackDistance = 1.6f;
 
-        [Tooltip("Tempo (s) do recuo: rápido no começo, parando no fim.")]
-        [SerializeField, Min(0.05f)] private float knockbackSeconds = 0.3f;
+        [Tooltip("Tempo (s) do recuo. A velocidade cai com o quadrado do tempo que falta: quase todo o recuo acontece no começo, como um empurrão, e ela sai do caminho do golpe enquanto o braço/machado termina o movimento.")]
+        [SerializeField, Min(0.05f)] private float knockbackSeconds = 0.25f;
 
         [Tooltip("Golpe que não a faz reagir (logo depois de outra reação) ainda a empurra esta fração do recuo.")]
         [SerializeField, Range(0f, 1f)] private float smallKnockbackFraction = 0.35f;
+
+        [Tooltip("Tranco do tronco (graus, somando coluna, peito e cabeça) para longe do golpe, aplicado por código NO MESMO FRAME do acerto, por cima da animação: o corpo sente o golpe na hora, antes de o Animator trocar para a reação.")]
+        [SerializeField, Range(0f, 45f)] private float flinchAngle = 20f;
+
+        [Tooltip("Duração (s) do tranco do tronco: chega ao máximo quase na hora e volta suave.")]
+        [SerializeField, Min(0.05f)] private float flinchSeconds = 0.3f;
+
+        [Header("Rosto no chão (morta de bruços)")]
+        [Tooltip("Morta (ou fingindo) com o rosto virado para baixo e a pose já assentada: pescoço, peito e coluna giram por cima da pose (IK) para o rosto encostar no chão (nas poses paradas do chão a cabeça ficava um pouco erguida).")]
+        [SerializeField] private bool faceToGround = true;
+
+        [Tooltip("Quanto o rosto precisa apontar para baixo para valer (produto escalar da frente do rosto com 'para baixo': 0 = horizontal, 1 = reto para baixo).")]
+        [SerializeField, Range(-0.5f, 1f)] private float faceDownMinDot = 0.3f;
+
+        [Tooltip("Pontos do rosto em relação ao osso da cabeça (m na escala 1; x = acima, y = à frente): nariz, testa e queixo. O mais baixo é o que encosta no chão.")]
+        [SerializeField] private Vector2 faceNoseOffset = new Vector2(0.05f, 0.12f);
+        [SerializeField] private Vector2 faceForeheadOffset = new Vector2(0.13f, 0.10f);
+        [SerializeField] private Vector2 faceChinOffset = new Vector2(-0.03f, 0.09f);
+
+        [Tooltip("Folga (m) entre o ponto do rosto mais baixo e o chão (negativo = um pouco dentro).")]
+        [SerializeField] private float faceGroundClearance = 0f;
+
+        [Tooltip("Giro máximo (graus) de cada osso para baixar o rosto: pescoço, peito e coluna.")]
+        [SerializeField] private Vector3 faceMaxAngles = new Vector3(45f, 20f, 10f);
+
+        [Tooltip("Tempo (s) para o rosto descer até o chão depois de a pose assentar (o corpo 'relaxa').")]
+        [SerializeField, Min(0.05f)] private float faceGroundSeconds = 0.5f;
 
         [Tooltip("Dano de cada tapa, como fração da vida do jogador (0,2 = 5 tapas para matar).")]
         [SerializeField, Range(0f, 1f)] private float swipeDamage = 0.2f;
@@ -233,8 +254,17 @@ namespace PROCEDURAL_GAME.Enemies
         [Tooltip("Máximo de acertos num mesmo ataque. 1 = um golpe tira no máximo uma vez (antes, golpes com as duas mãos acertavam várias vezes no mesmo movimento).")]
         [SerializeField, Min(1)] private int maxHitsPerAttack = 1;
 
-        [Tooltip("Distância (m) da mão dela à superfície do corpo do jogador para o tapa contar.")]
-        [SerializeField, Min(0.05f)] private float swipeRadius = 0.6f;
+        [Tooltip("Distância (m) dos nós dos dedos dela à superfície do CORPO do jogador (tronco e cabeça medidos nos ossos, não a cápsula de colisão) para o tapa contar. Antes era 0,6 m da cápsula (raio 0,6): o golpe contava com a mão ainda a ~1 m do corpo, e o sangue/reação vinham antes do impacto.")]
+        [SerializeField, Min(0.01f)] private float swipeContactDistance = 0.12f;
+
+        [Tooltip("Raio do tronco do jogador como fração da distância quadril -> cabeça (0,3 ≈ 33 cm na escala 2x).")]
+        [SerializeField, Range(0.1f, 0.6f)] private float targetTorsoRadiusFraction = 0.3f;
+
+        [Tooltip("O tronco vai do quadril até acima do osso da cabeça esta fração da distância quadril -> cabeça (topo da cabeça).")]
+        [SerializeField, Range(0f, 0.6f)] private float targetHeadTopFraction = 0.3f;
+
+        [Tooltip("Entrada no estado de ataque (s): o ataque é tocado direto (CrossFade), sem depender de gatilho e transições.")]
+        [SerializeField, Min(0f)] private float attackEntryFade = 0.15f;
 
         [Tooltip("Tapas do ataque (trecho do clipe e mão), medidos pelo menu Setup Mulher Zumbi.")]
         [SerializeField] private Swipe[] attackSwipes =
@@ -315,8 +345,11 @@ namespace PROCEDURAL_GAME.Enemies
         [Tooltip("Esta zumbi tem uma vida extra (o EnemySpawner sorteia por vaga; a ferramenta DEV liga).")]
         [SerializeField] private bool hasExtraLife = false;
 
-        [Tooltip("Morta caída (de verdade ou com vida extra): tempo (s) em que o corpo desaba até a pose final da morte (gravado pelo menu; 0 = sem desabar).")]
-        [SerializeField, Min(0f)] private float settleSeconds = 0f;
+        [Tooltip("Duração (s) do levantar da queda (Stand Up) a partir do ponto deitado em que ele entra, gravada pelo menu: tempo de cada nova tentativa de se erguer depois de um golpe no chão (ou da vida extra com ela caída).")]
+        [SerializeField, Min(0f)] private float getUpSeconds = 0f;
+
+        [Tooltip("Golpe com ela no chão (pisão): fade (s) de volta à pose deitada do começo do levantar; depois ela tenta se erguer de novo.")]
+        [SerializeField, Min(0.05f)] private float stompedFade = 0.25f;
 
         [Header("Levantando (queda e vida extra)")]
         [Tooltip("Ponto (0 a 1) do levantar da queda a partir do qual ela já está de pé o bastante: golpes tocam a reação curta e o golpe fatal, a morte de pé. Antes disso só tiram vida. Medido pelo menu (1 = nunca).")]
@@ -365,16 +398,21 @@ namespace PROCEDURAL_GAME.Enemies
         // Combate: vida, quando pode reagir de novo, início do ataque em curso e tapas já resolvidos (bit por tapa).
         private float health;
         private float staggerReadyAt;
-        private int consecutiveStaggers;
-        private float lastStaggerAt = -100f;
-        private float armorUntil;
         private Vector3 knockbackVelocity;
         private float knockbackTimer;
-        private float attackStartedAt;
         private int resolvedSwipes;
         private int hitsThisAttack;
         private Transform leftHand;
         private Transform rightHand;
+        // Ponto de contato de cada mão (nós dos dedos; sem eles, o pulso) e onde estava no frame anterior (o tapa varre o caminho entre os dois).
+        private Transform leftKnuckles;
+        private Transform rightKnuckles;
+        private Vector3 previousLeftContact;
+        private Vector3 previousRightContact;
+        private bool hasPreviousContact;
+        // Ossos do corpo do jogador (tronco e cabeça) para o contato dos tapas.
+        private Transform targetHips;
+        private Transform targetHead;
 
         // Ajuste ao relevo: o objeto do modelo (filho com o Animator), sua posição original, ossos que tocam o chão, um renderizador para
         // saber se está na tela, e a inclinação/subida atuais (suavizadas).
@@ -382,6 +420,24 @@ namespace PROCEDURAL_GAME.Enemies
         private Vector3 modelBasePosition;
         private Transform hipsBone;
         private Transform headBone;
+        private Transform spineBone;
+        private Transform chestBone;
+
+        // Tranco do tronco no acerto: eixo do giro (horizontal), força 0 a 1, quando começou e o último frame aplicado.
+        private Vector3 flinchAxis;
+        private float flinchStrength;
+        private float flinchStartedAt = -1f;
+        private int flinchFrame = -1;
+
+        // Rosto no chão: pescoço, pontos do rosto e frente do rosto no espaço do osso da cabeça (calculados no Awake, na pose do prefab, em
+        // que o rosto olha para a frente do modelo) e o peso atual (0 a 1).
+        private Transform neckBone;
+        private readonly Vector3[] faceLocalPoints = new Vector3[3];
+        private Vector3 faceLocalForward;
+        private bool hasFacePoints;
+        private float faceGroundWeight;
+        private readonly Quaternion[] faceChainOriginal = new Quaternion[3];
+        private readonly Transform[] faceChain = new Transform[3];
         private Transform[] contactBones = Array.Empty<Transform>();   // mesma ordem de ContactBoneIds (null = osso que o avatar não tem)
         private Renderer visibilityRenderer;
         private Quaternion groundTilt = Quaternion.identity;
@@ -438,9 +494,10 @@ namespace PROCEDURAL_GAME.Enemies
         private float poseYaw;
         private bool hasDieDown;
 
-        // Acomodação na pose final da morte (vida extra com ela caída): o controller tem o gatilho e ele já foi pedido nesta morte.
-        private bool hasSettle;
-        private bool settleRequested;
+        // Golpe no chão: o controller tem o gatilho "Stomped" (volta à pose deitada e recomeça o levantar) e, no próximo fade do levantar
+        // para ele mesmo, o corpo fica preso no lugar.
+        private bool hasStomped;
+        private bool repinOnTransition;
 
         // Lados do corpo (para onde a pose está virada, medido ao vivo na passagem do levantar para a reação ou a morte de pé).
         private Transform leftUpperLeg;
@@ -478,13 +535,16 @@ namespace PROCEDURAL_GAME.Enemies
         public bool IsDead => Current == State.Dead;
 
         /// <summary>Velocidade natural de andar (m/s): o cérebro escolhe as velocidades como frações dela.</summary>
-        public float NaturalWalkSpeed => naturalWalkSpeed;
+        public float NaturalWalkSpeed => WalkBaseSpeed;
+
+        // Base das velocidades de andar (e da natural usada no ritmo): o clipe × walkStrideScale.
+        private float WalkBaseSpeed => naturalWalkSpeed * walkStrideScale;
 
         /// <summary>Tem clipe de corrida.</summary>
         public bool CanRun => naturalRunSpeed > 0.1f;
 
         /// <summary>Velocidade de corrida (m/s): a natural do clipe × multiplicador, limitada pelo teto.</summary>
-        public float RunSpeed => CanRun ? Mathf.Min(CurrentRunNatural * runSpeedMultiplier, maxRunSpeed) : naturalWalkSpeed;
+        public float RunSpeed => CanRun ? Mathf.Min(CurrentRunNatural * runSpeedMultiplier, maxRunSpeed) : WalkBaseSpeed;
 
         /// <summary>Tem duas corridas (alternadas a cada arrancada).</summary>
         public bool HasRunVariants => CanRun && naturalRunSpeedAlt > 0.1f;
@@ -536,12 +596,20 @@ namespace PROCEDURAL_GAME.Enemies
             {
                 leftHand = animator.GetBoneTransform(HumanBodyBones.LeftHand);
                 rightHand = animator.GetBoneTransform(HumanBodyBones.RightHand);
+                leftKnuckles = animator.GetBoneTransform(HumanBodyBones.LeftMiddleProximal);
+                rightKnuckles = animator.GetBoneTransform(HumanBodyBones.RightMiddleProximal);
+                if (leftKnuckles == null) leftKnuckles = leftHand;
+                if (rightKnuckles == null) rightKnuckles = rightHand;
                 hipsBone = animator.GetBoneTransform(HumanBodyBones.Hips);
                 headBone = animator.GetBoneTransform(HumanBodyBones.Head);
+                spineBone = animator.GetBoneTransform(HumanBodyBones.Spine);
+                chestBone = animator.GetBoneTransform(HumanBodyBones.UpperChest);
+                if (chestBone == null) chestBone = animator.GetBoneTransform(HumanBodyBones.Chest);
                 leftUpperLeg = animator.GetBoneTransform(HumanBodyBones.LeftUpperLeg);
                 rightUpperLeg = animator.GetBoneTransform(HumanBodyBones.RightUpperLeg);
                 leftUpperArm = animator.GetBoneTransform(HumanBodyBones.LeftUpperArm);
                 rightUpperArm = animator.GetBoneTransform(HumanBodyBones.RightUpperArm);
+                neckBone = animator.GetBoneTransform(HumanBodyBones.Neck);
 
                 // Mesma ordem de ContactBoneIds (e de contactClearances): um osso ausente fica nulo, sem deslocar os outros.
                 contactBones = new Transform[ContactBoneIds.Length];
@@ -552,9 +620,10 @@ namespace PROCEDURAL_GAME.Enemies
             {
                 model = animator.transform;
                 modelBasePosition = model.localPosition;
+                SetUpFacePoints();
                 visibilityRenderer = animator.GetComponentInChildren<SkinnedMeshRenderer>();
                 hasDieDown = HasParameter(animator, DieDownId);
-                hasSettle = HasParameter(animator, SettleId);
+                hasStomped = HasParameter(animator, StompedId);
                 hasMoving = HasParameter(animator, MovingId);
                 if (hasMoving && animator.HasState(0, IdleStateHash)) restStateHash = IdleStateHash;
 
@@ -697,6 +766,13 @@ namespace PROCEDURAL_GAME.Enemies
                 targetActions = target.GetComponent<PlayerActions>();
                 targetStats = target.GetComponent<PlayerStats>();
                 targetBody = target.GetComponent<CharacterController>();
+
+                Animator targetAnimator = target.GetComponentInChildren<Animator>();
+                if (targetAnimator != null && targetAnimator.isHuman)
+                {
+                    targetHips = targetAnimator.GetBoneTransform(HumanBodyBones.Hips);
+                    targetHead = targetAnimator.GetBoneTransform(HumanBodyBones.Head);
+                }
             }
         }
 
@@ -710,6 +786,170 @@ namespace PROCEDURAL_GAME.Enemies
             RememberBodyCentroid();
             if (Current == State.Attacking) UpdateSwipes();
             UpdatePlayerCollision();
+            ApplyFlinch();
+            UpdateFaceToGround(Time.deltaTime);
+        }
+
+        // Pontos do rosto no espaço do osso da cabeça, a partir da pose do prefab (de pé, rosto para a frente do modelo).
+        private void SetUpFacePoints()
+        {
+            hasFacePoints = false;
+            if (headBone == null || model == null) return;
+
+            float scale = model.lossyScale.y;
+            Vector3 head = headBone.position;
+            Vector3 Point(Vector2 offset) => headBone.InverseTransformPoint(head + (model.up * offset.x + model.forward * offset.y) * scale);
+
+            faceLocalPoints[0] = Point(faceNoseOffset);
+            faceLocalPoints[1] = Point(faceForeheadOffset);
+            faceLocalPoints[2] = Point(faceChinOffset);
+            faceLocalForward = headBone.InverseTransformDirection(model.forward);
+            hasFacePoints = faceLocalForward.sqrMagnitude > 1e-6f;
+
+            faceChain[0] = neckBone;
+            faceChain[1] = chestBone;
+            faceChain[2] = spineBone;
+        }
+
+        // Ponto do rosto mais baixo agora (mundo).
+        private Vector3 LowestFacePoint()
+        {
+            Vector3 lowest = headBone.TransformPoint(faceLocalPoints[0]);
+            for (int i = 1; i < faceLocalPoints.Length; i++)
+            {
+                Vector3 p = headBone.TransformPoint(faceLocalPoints[i]);
+                if (p.y < lowest.y) lowest = p;
+            }
+            return lowest;
+        }
+
+        // A pose de morte já assentou: pose parada do chão, ou o fim do clipe de morte (sem fade em curso).
+        private bool IsDeathPoseSettled()
+        {
+            if (animator == null || animator.IsInTransition(0)) return false;
+            AnimatorStateInfo info = animator.GetCurrentAnimatorStateInfo(0);
+            int hash = info.shortNameHash;
+            if (hash == DeadKnockStateHash || hash == DeadGetUpStateHash || hash == DeadReviveStateHash) return true;
+            return hash == DeathStateHash && info.normalizedTime >= 0.98f;
+        }
+
+        /// <summary>
+        /// Morta de bruços (pedido do usuário): a pose parada do chão deixava o rosto um pouco erguido. Depois do Animator (e do encaixe no
+        /// relevo), gira pescoço, peito e coluna (CCD, com limite por osso) para o ponto mais baixo do rosto encostar no chão sob ele; o peso
+        /// sobe em faceGroundSeconds (o corpo "relaxa") e cai rápido ao levantar (vida extra). Só na tela; ~4 GetHeight por frame.
+        /// </summary>
+        private void UpdateFaceToGround(float dt)
+        {
+            if (!faceToGround || !hasFacePoints || world == null || headBone == null) return;
+
+            bool wanted = (Current == State.Dead || Current == State.FakeDead) && IsDeathPoseSettled();
+            if (wanted)
+            {
+                Vector3 faceForward = headBone.TransformDirection(faceLocalForward).normalized;
+                wanted = Vector3.Dot(faceForward, Vector3.down) >= faceDownMinDot;
+            }
+
+            float rate = wanted ? 1f / faceGroundSeconds : 5f;
+            faceGroundWeight = Mathf.MoveTowards(faceGroundWeight, wanted ? 1f : 0f, rate * Mathf.Max(0f, dt));
+            if (faceGroundWeight <= 0f || !IsVisible) return;
+
+            for (int i = 0; i < faceChain.Length; i++)
+            {
+                if (faceChain[i] != null) faceChainOriginal[i] = faceChain[i].localRotation;
+            }
+
+            // CCD: do pescoço para a coluna, algumas voltas; cada osso gira no máximo o seu limite (somado nas voltas).
+            Vector3 used = Vector3.zero;
+            for (int iteration = 0; iteration < 3; iteration++)
+            {
+                for (int i = 0; i < faceChain.Length; i++)
+                {
+                    Transform bone = faceChain[i];
+                    if (bone == null) continue;
+
+                    Vector3 face = LowestFacePoint();
+                    float target = world.GetHeight(face.x, face.z) + faceGroundClearance;
+                    if (Mathf.Abs(face.y - target) < 0.004f) break;
+
+                    Vector3 pivot = bone.position;
+                    Vector3 from = face - pivot;
+                    Vector3 to = new Vector3(face.x, target, face.z) - pivot;
+                    if (from.sqrMagnitude < 1e-6f || to.sqrMagnitude < 1e-6f) continue;
+
+                    Quaternion step = Quaternion.FromToRotation(from, to);
+                    step.ToAngleAxis(out float angle, out Vector3 axis);
+                    if (angle > 180f) angle -= 360f;
+                    float left = Mathf.Max(0f, faceMaxAngles[i] - used[i]);
+                    float applied = Mathf.Clamp(angle, -left, left);
+                    if (Mathf.Abs(applied) < 0.01f) continue;
+
+                    used[i] += Mathf.Abs(applied);
+                    bone.rotation = Quaternion.AngleAxis(applied, axis) * bone.rotation;
+                }
+            }
+
+            if (faceGroundWeight >= 1f) return;
+            for (int i = 0; i < faceChain.Length; i++)
+            {
+                Transform bone = faceChain[i];
+                if (bone != null) bone.localRotation = Quaternion.Slerp(faceChainOriginal[i], bone.localRotation, faceGroundWeight);
+            }
+        }
+
+        /// <summary>
+        /// Começa o tranco do tronco para longe do golpe e já o aplica neste frame: o golpe do jogador é resolvido no LateUpdate dele, depois
+        /// do desta zumbi, então sem isso o corpo só reagiria no frame seguinte (e a reação animada, um pouco depois).
+        /// </summary>
+        private void StartFlinch(Vector3 away, float strength)
+        {
+            if (flinchAngle <= 0f || strength <= 0f) return;
+
+            Vector3 axis = Vector3.Cross(Vector3.up, away);
+            if (axis.sqrMagnitude < 1e-4f) return;
+
+            flinchAxis = axis.normalized;
+            flinchStrength = Mathf.Clamp01(strength);
+            flinchStartedAt = Time.time;
+            flinchFrame = -1;
+            ApplyFlinch();
+        }
+
+        // Gira coluna, peito e cabeça em volta do eixo horizontal (o topo do corpo vai para longe do golpe), por cima da pose do Animator.
+        // Uma vez por frame. Chega a 75% na hora, ao máximo em 0,04 s e volta suave até flinchSeconds.
+        private void ApplyFlinch()
+        {
+            if (flinchStartedAt < 0f || flinchFrame == Time.frameCount) return;
+
+            float age = Time.time - flinchStartedAt;
+            if (age >= flinchSeconds || IsLying || Current == State.Dead && age > 0.15f)
+            {
+                flinchStartedAt = -1f;
+                return;
+            }
+            if (!IsVisible) return;
+
+            const float Rise = 0.04f;
+            float envelope;
+            if (age < Rise)
+            {
+                envelope = Mathf.Lerp(0.75f, 1f, age / Rise);
+            }
+            else
+            {
+                float k = 1f - (age - Rise) / Mathf.Max(0.01f, flinchSeconds - Rise);
+                envelope = k * k * (3f - 2f * k);
+            }
+
+            float angle = flinchAngle * flinchStrength * envelope;
+            Rotate(spineBone, angle * 0.35f);
+            Rotate(chestBone, angle * 0.35f);
+            Rotate(headBone, angle * 0.3f);
+            flinchFrame = Time.frameCount;
+
+            void Rotate(Transform bone, float degrees)
+            {
+                if (bone != null) bone.rotation = Quaternion.AngleAxis(degrees, flinchAxis) * bone.rotation;
+            }
         }
 
         /// <summary>
@@ -727,6 +967,16 @@ namespace PROCEDURAL_GAME.Enemies
             if (animator.IsInTransition(0))
             {
                 int next = animator.GetNextAnimatorStateInfo(0).shortNameHash;
+
+                // Golpe no chão: fade do levantar para o começo dele mesmo (o estado não muda, então o bloco abaixo não percebe): o corpo
+                // fica preso onde estava enquanto volta à pose deitada.
+                if (repinOnTransition && next == current && (next == GetUpStateHash || next == ReviveStateHash))
+                {
+                    repinOnTransition = false;
+                    EndPin();
+                    StartPin();
+                }
+
                 if (settledStateHash != next)
                 {
                     // Começo do fade: gira o objeto uma vez; a pose nova passa a ser a referência.
@@ -747,9 +997,6 @@ namespace PROCEDURAL_GAME.Enemies
                     // Do chão para um levantar: além do giro, a POSIÇÃO do corpo fica presa durante o fade (as duas poses deitadas ficam em
                     // lugares diferentes em relação à origem do objeto; sem isso o corpo escorregaria pelo chão).
                     if (next == GetUpStateHash || next == ReviveStateHash) StartPin();
-
-                    // Acomodação da caída na pose final da morte: o corpo também fica preso no lugar (só muda a pose).
-                    else if (next == DeathStateHash && (current == DeadKnockStateHash || current == DeadGetUpStateHash || current == DeadReviveStateHash)) StartPin();
                 }
 
                 // A pose antiga (virada fadeYaw a mais no espaço do modelo) ainda pesa (1 - w): o modelo compensa essa parte.
@@ -978,16 +1225,26 @@ namespace PROCEDURAL_GAME.Enemies
         }
 
         /// <summary>
-        /// Em cada janela de tapa (por relógio, desde o início do ataque), se a mão daquele tapa chegar a <see cref="swipeRadius"/> da
-        /// superfície do corpo do jogador, ele toma o golpe. Cada tapa conta uma vez; passada a janela sem encostar, errou.
+        /// Em cada janela de tapa (no ponto em que a ANIMAÇÃO de ataque está), se os nós dos dedos daquela mão, no caminho entre o frame
+        /// anterior e este, chegarem a <see cref="swipeContactDistance"/> da superfície do corpo do jogador (tronco e cabeça), ele toma o
+        /// golpe. Cada tapa conta uma vez; passada a janela sem encostar, errou. Sem a animação de ataque tocando, nada acerta.
         /// </summary>
         private void UpdateSwipes()
         {
+            Vector3 leftContact = leftKnuckles != null ? leftKnuckles.position : Vector3.zero;
+            Vector3 rightContact = rightKnuckles != null ? rightKnuckles.position : Vector3.zero;
+            Vector3 leftFrom = hasPreviousContact ? previousLeftContact : leftContact;
+            Vector3 rightFrom = hasPreviousContact ? previousRightContact : rightContact;
+            previousLeftContact = leftContact;
+            previousRightContact = rightContact;
+            hasPreviousContact = true;
+
             if (attackSwipes == null || targetActions == null || targetBody == null) return;
             if (targetStats != null && targetStats.IsDead) return;
             if (hitsThisAttack >= maxHitsPerAttack) return;
 
             float phase = AttackPhase();
+            if (phase < 0f) return;
 
             for (int i = 0; i < attackSwipes.Length && i < 31; i++)
             {
@@ -1002,8 +1259,11 @@ namespace PROCEDURAL_GAME.Enemies
                     continue;
                 }
 
-                Transform hand = swipe.rightHand ? rightHand : leftHand;
-                if (hand == null || DistanceToTargetBody(hand.position) > swipeRadius) continue;
+                Transform hand = swipe.rightHand ? rightKnuckles : leftKnuckles;
+                if (hand == null) continue;
+                Vector3 from = swipe.rightHand ? rightFrom : leftFrom;
+                Vector3 to = swipe.rightHand ? rightContact : leftContact;
+                if (SweepDistanceToTargetBody(from, to) > swipeContactDistance) continue;
 
                 resolvedSwipes |= bit;
                 hitsThisAttack++;
@@ -1020,7 +1280,8 @@ namespace PROCEDURAL_GAME.Enemies
 
         /// <summary>
         /// Ponto do clipe de ataque (0 a 1) pelo PRÓPRIO estado do Animator (atual, ou destino do fade de entrada): tapas e interrupção
-        /// andam junto com a animação, mesmo acelerada. Antes de o Animator entrar no estado (ou saindo de um ataque anterior), pelo relógio.
+        /// andam junto com a animação, mesmo acelerada. Fora do estado de ataque: −1 (antes era pelo relógio, e um ataque cuja animação não
+        /// entrava acertava mesmo assim: dano e sangue sem golpe na tela).
         /// </summary>
         private float AttackPhase()
         {
@@ -1040,7 +1301,7 @@ namespace PROCEDURAL_GAME.Enemies
                 }
             }
 
-            return (Time.time - attackStartedAt) / Mathf.Max(0.1f, attackClipSeconds);
+            return -1f;
         }
 
         /// <summary>
@@ -1072,12 +1333,17 @@ namespace PROCEDURAL_GAME.Enemies
         {
             get
             {
-                float reach = TargetRadius + swipeRadius * attackReachMargin;
+                float reach = TargetBodyRadius + swipeContactDistance * attackReachMargin;
                 float side = Mathf.Min(Mathf.Abs(attackReachPoint.x), reach * 0.9f);
                 float distance = attackReachPoint.y + Mathf.Sqrt(reach * reach - side * side);
                 return Mathf.Max(attackStopDistance + 0.2f, distance);
             }
         }
+
+        // Raio (m) do tronco do jogador (medido nos ossos; sem eles, o da cápsula).
+        private float TargetBodyRadius => targetHips != null && targetHead != null
+            ? Vector3.Distance(targetHips.position, targetHead.position) * targetTorsoRadiusFraction
+            : TargetRadius;
 
         // Raio (m) do corpo do jogador (CharacterController, na escala do objeto).
         private float TargetRadius
@@ -1132,8 +1398,31 @@ namespace PROCEDURAL_GAME.Enemies
             return value;
         }
 
-        // Distância de um ponto à SUPERFÍCIE da cápsula do jogador (CharacterController); negativa = dentro.
+        // Menor distância do caminho da mão (do frame anterior a este, 5 pontos) à superfície do corpo do jogador; negativa = dentro.
+        private float SweepDistanceToTargetBody(Vector3 from, Vector3 to)
+        {
+            float best = float.MaxValue;
+            for (int i = 0; i <= 4; i++) best = Mathf.Min(best, DistanceToTargetBody(Vector3.Lerp(from, to, i / 4f)));
+            return best;
+        }
+
+        // Distância de um ponto à SUPERFÍCIE do corpo do jogador: tronco e cabeça (segmento do quadril ao topo da cabeça, nos ossos da
+        // pose atual); sem os ossos, a cápsula do CharacterController. Negativa = dentro.
         private float DistanceToTargetBody(Vector3 point)
+        {
+            if (targetHips != null && targetHead != null)
+            {
+                Vector3 hips = targetHips.position;
+                Vector3 spine = targetHead.position - hips;
+                Vector3 top = targetHead.position + spine * targetHeadTopFraction;
+                return DistanceToSegment(point, hips, top) - spine.magnitude * targetTorsoRadiusFraction;
+            }
+
+            return DistanceToCapsule(point);
+        }
+
+        // Distância de um ponto à SUPERFÍCIE da cápsula do jogador (CharacterController); negativa = dentro.
+        private float DistanceToCapsule(Vector3 point)
         {
             Transform t = targetBody.transform;
             Vector3 center = t.TransformPoint(targetBody.center);
@@ -1166,6 +1455,10 @@ namespace PROCEDURAL_GAME.Enemies
             bool lying = IsLying;
             bool rising = IsDown && !lying;
 
+            // De pé: o tronco sente o golpe já neste frame (por cima da animação, até a reação entrar). Golpe "pequeno" (logo depois de
+            // outra reação, sem trocar de animação) também balança, um pouco menos.
+            if (!lying) StartFlinch(away, health <= 0f || Current == State.Attacking || CanStagger() ? 1f : 0.7f);
+
             if (health <= 0f)
             {
                 // No chão não é empurrada: fica caída onde está (e desaba até a pose de morte). De pé no levantar morre de pé.
@@ -1175,8 +1468,13 @@ namespace PROCEDURAL_GAME.Enemies
                 return true;
             }
 
-            // No chão: só perde vida (sem nova reação nem empurrão: uma reação de pé faria o corpo "pular" do chão).
-            if (lying) return true;
+            // No chão (pedido do usuário): o golpe não é ignorado: levantando, ela volta à pose deitada e tenta se erguer de novo, até
+            // morrer ou conseguir. Caindo (queda), ela já vai ao chão e depois levanta. Sem empurrão (o corpo deitado não "pula").
+            if (lying)
+            {
+                KnockBackToFloor();
+                return true;
+            }
 
             // Acertada no meio do PRÓPRIO ataque, antes de acertar o jogador: o ataque sempre é interrompido com a reação (pedido do
             // usuário), mesmo logo depois de outra reação. Acertada levantando (já de pé o bastante): reação curta (pedido do usuário).
@@ -1208,6 +1506,35 @@ namespace PROCEDURAL_GAME.Enemies
             }
 
             return true;
+        }
+
+        /// <summary>
+        /// Golpe com ela no chão levantando (ainda baixa): volta à pose deitada do começo do levantar (fade curto, corpo preso no lugar) e
+        /// recomeça a se erguer. Na queda (ainda caindo) nada muda: ela chega ao chão e levanta normalmente.
+        /// </summary>
+        private void KnockBackToFloor()
+        {
+            if (!hasStomped || animator == null) return;
+
+            AnimatorStateInfo info = animator.GetCurrentAnimatorStateInfo(0);
+            bool inTransition = animator.IsInTransition(0);
+            int current = info.shortNameHash;
+            int target = inTransition ? animator.GetNextAnimatorStateInfo(0).shortNameHash : current;
+
+            float rise;
+            if (Current == State.KnockedDown && target == GetUpStateHash) rise = getUpSeconds;
+            else if (Current == State.Reviving && target == ReviveStateHash) rise = reviveSeconds;
+            else return;
+
+            // Já voltando ao chão (fade do levantar para ele mesmo): só recomeça o relógio (um 2º gatilho dispararia outra volta depois).
+            if (!(inTransition && current == target))
+            {
+                animator.SetTrigger(StompedId);
+                repinOnTransition = true;
+            }
+
+            stateTimer = rise + stompedFade;
+            downHoldTime = 0f;
         }
 
         // No chão por uma queda ou levantando (de uma queda ou da vida extra).
@@ -1247,22 +1574,6 @@ namespace PROCEDURAL_GAME.Enemies
 
             yaw = Vector3.SignedAngle(Vector3.forward, Vector3.Cross(lateral, Vector3.up), Vector3.up);
             return true;
-        }
-
-        /// <summary>
-        /// Morta caída (de verdade ou com vida extra): assim que o Animator assenta numa pose caída parada (ponto da queda, começo do levantar
-        /// ou do levantar da vida extra), pede o DESABAR lento até a pose final da morte: toda morta termina com cara de corpo largado, não
-        /// congelada no começo de um levantar. Com vida extra, levanta de lá (a passagem mais parecida).
-        /// </summary>
-        private void UpdateSettle()
-        {
-            if ((Current != State.FakeDead && Current != State.Dead) || !hasSettle || settleRequested || animator == null || animator.IsInTransition(0)) return;
-
-            int current = animator.GetCurrentAnimatorStateInfo(0).shortNameHash;
-            if (current != DeadKnockStateHash && current != DeadGetUpStateHash && current != DeadReviveStateHash) return;
-
-            animator.SetTrigger(SettleId);
-            settleRequested = true;
         }
 
         // ---------------------------------------------------------------------------------------------------------------
@@ -1497,31 +1808,22 @@ namespace PROCEDURAL_GAME.Enemies
             foreach (int hash in triggerHashes) animator.ResetTrigger(hash);
         }
 
-        // Reage se passou o intervalo mínimo e não está na "armadura" depois de várias reações seguidas.
-        private bool CanStagger() => Time.time >= staggerReadyAt && Time.time >= armorUntil;
+        // Reage se passou o intervalo mínimo desde a última reação (dois acertos quase juntos = uma reação).
+        private bool CanStagger() => Time.time >= staggerReadyAt;
 
         private void RegisterStagger()
         {
-            if (Time.time - lastStaggerAt > staggerChainReset) consecutiveStaggers = 0;
-
-            consecutiveStaggers++;
-            lastStaggerAt = Time.time;
             staggerReadyAt = Time.time + staggerCooldown;
-
-            if (consecutiveStaggers >= maxConsecutiveStaggers)
-            {
-                armorUntil = Time.time + staggerArmorSeconds;
-                consecutiveStaggers = 0;
-            }
         }
 
-        // Velocidade que cai a zero em 'knockbackSeconds' cobrindo a distância pedida (área do triângulo = distância).
+        // Velocidade inicial que, caindo com o quadrado do tempo que falta, cobre a distância pedida em 'knockbackSeconds' (integral de
+        // v0·(1 − t/T)² = v0·T/3): quase tudo no começo.
         private void StartKnockback(Vector3 direction, float fraction)
         {
             float distance = knockbackDistance * fraction;
             if (distance <= 0.001f) return;
 
-            knockbackVelocity = direction * (2f * distance / knockbackSeconds);
+            knockbackVelocity = direction * (3f * distance / knockbackSeconds);
             knockbackTimer = knockbackSeconds;
         }
 
@@ -1531,8 +1833,8 @@ namespace PROCEDURAL_GAME.Enemies
             if (knockbackTimer <= 0f || dt <= 0f) return;
 
             knockbackTimer -= dt;
-            float strength = Mathf.Clamp01(knockbackTimer / knockbackSeconds);
-            MoveHorizontally(knockbackVelocity * (strength * dt));
+            float remaining = Mathf.Clamp01(knockbackTimer / knockbackSeconds);
+            MoveHorizontally(knockbackVelocity * (remaining * remaining * dt));
         }
 
         // ---------------------------------------------------------------------------------------------------------------
@@ -1592,7 +1894,7 @@ namespace PROCEDURAL_GAME.Enemies
                 forward.y = 0f;
                 float facing = Vector3.Dot(forward.normalized, toSpot / Mathf.Max(0.001f, distance));
 
-                float speed = Mathf.Min(naturalWalkSpeed * feedApproachSpeed, distance * 2f + 0.3f) * Mathf.Clamp01((facing - 0.2f) / 0.6f);
+                float speed = Mathf.Min(WalkBaseSpeed * feedApproachSpeed, distance * 2f + 0.3f) * Mathf.Clamp01((facing - 0.2f) / 0.6f);
                 if (speed > 0.1f) SetMove(toSpot, speed);
                 else SetMove(Vector3.zero, 0f);
 
@@ -1655,7 +1957,6 @@ namespace PROCEDURAL_GAME.Enemies
         private void Update()
         {
             UpdateKnockback(Time.deltaTime);
-            UpdateSettle();
             if (Current == State.Dead || Current == State.Devouring) return;
 
             // Reações temporárias acabam por relógio (o Animator sai sozinho pelo fim do clipe, no mesmo tempo). Caída "morta": ao fim do
@@ -1817,7 +2118,7 @@ namespace PROCEDURAL_GAME.Enemies
 
             float target = requestedRun && speed > 0.05f ? 1f : 0f;
             gait = CanRun ? Mathf.MoveTowards(gait, target, Time.deltaTime / Mathf.Max(0.05f, gaitBlendSeconds)) : 0f;
-            float natural = Mathf.Lerp(naturalWalkSpeed, CanRun ? CurrentRunNatural : naturalWalkSpeed, gait);
+            float natural = Mathf.Lerp(WalkBaseSpeed, CanRun ? CurrentRunNatural : WalkBaseSpeed, gait);
 
             float rate = speed > 0.05f ? Mathf.Clamp(speed / Mathf.Max(0.1f, natural), walkAnimationRange.x, walkAnimationRange.y) : 0f;
             animator.SetFloat(WalkSpeedId, rate);
@@ -1982,10 +2283,23 @@ namespace PROCEDURAL_GAME.Enemies
 
             StopWalking();
             animator.ResetTrigger(StopAttackId);
-            animator.SetTrigger(AttackId);
+
+            // Toca o ataque DIRETO (CrossFade, recomeça mesmo saindo de outro ataque): pelo gatilho, um pedido feito enquanto o Animator
+            // não aceitava a transição (ainda no fim do ataque anterior, ou num fade não interrompível) ficava pendente, e o golpe acontecia
+            // sem a animação. O gatilho fica só para controller antigo sem o estado.
+            if (animator.HasState(0, AttackStateHash))
+            {
+                animator.ResetTrigger(AttackId);
+                animator.CrossFadeInFixedTime(AttackStateHash, attackEntryFade, 0, 0f);
+            }
+            else
+            {
+                animator.SetTrigger(AttackId);
+            }
+
             Current = State.Attacking;
+            hasPreviousContact = false;
             stateTimer = attackSeconds;
-            attackStartedAt = Time.time;
             resolvedSwipes = 0;
             hitsThisAttack = 0;
             return true;
@@ -2064,12 +2378,10 @@ namespace PROCEDURAL_GAME.Enemies
             TriggerDeath();
             StopWalking();
             Current = State.FakeDead;
+            BloodEffects.PoolUnder(hipsBone);
             float lying = UnityEngine.Random.Range(Mathf.Min(fakeDeathSeconds.x, fakeDeathSeconds.y), Mathf.Max(fakeDeathSeconds.x, fakeDeathSeconds.y));
 
-            // Caída: o corpo se acomoda na pose final da morte antes de levantar (ver UpdateSettle); sempre dá tempo para isso.
-            if (hasSettle && fromFloor) lying = Mathf.Max(lying, settleSeconds + 0.5f);
             stateTimer = untilDown + lying;
-            settleRequested = false;
             if (body != null) body.enabled = false;
         }
 
@@ -2086,14 +2398,20 @@ namespace PROCEDURAL_GAME.Enemies
             else animator.SetTrigger(DieId);
         }
 
-        // Levanta (Zombie Stand Up 2) com parte da vida, volta a colidir e fica alerta: ao terminar, persegue.
+        // Levanta com parte da vida, volta a colidir e fica alerta: ao terminar, persegue. Morta de pé (pose de morte): Zombie Stand Up 2.
+        // Morta caída (na queda ou levantando): o levantar da queda (Stand Up) a partir da mesma pose deitada, sem girar o corpo; a
+        // partir daí vale como uma queda (golpes no chão a derrubam de novo).
         private void StartRevive()
         {
             if (animator == null) return;
 
+            int pose = animator.IsInTransition(0) ? animator.GetNextAnimatorStateInfo(0).shortNameHash : animator.GetCurrentAnimatorStateInfo(0).shortNameHash;
+            bool fromFloor = getUpSeconds > 0.05f && (pose == DeadKnockStateHash || pose == DeadGetUpStateHash);
+
             animator.SetTrigger(ReviveId);
-            Current = State.Reviving;
-            stateTimer = reviveSeconds;
+            Current = fromFloor ? State.KnockedDown : State.Reviving;
+            stateTimer = fromFloor ? getUpSeconds + stompedFade : reviveSeconds;
+            downHoldTime = 0f;
             health = maxHealth * reviveHealthFraction;
             if (body != null) body.enabled = true;
             WasHit = true;
@@ -2106,6 +2424,7 @@ namespace PROCEDURAL_GAME.Enemies
             animator.ResetTrigger(ScreamId);
             animator.ResetTrigger(KnockDownId);
             animator.ResetTrigger(StopAttackId);
+            if (hasStomped) animator.ResetTrigger(StompedId);
         }
 
         /// <summary>Ligado ao levar um golpe; o cérebro lê e apaga (fica alerta).</summary>
@@ -2122,10 +2441,11 @@ namespace PROCEDURAL_GAME.Enemies
             StopWalking();
 
             // Já caída ("fingindo"): a pose de morte já está na tela; não repete a animação. Senão, nova morte: pode desabar de novo.
+            // A poça de sangue começa aqui (a "fingida" já tem a sua).
             if (Current != State.FakeDead)
             {
                 TriggerDeath();
-                settleRequested = false;
+                BloodEffects.PoolUnder(hipsBone);
             }
             Current = State.Dead;
             stateTimer = 0f;
@@ -2162,11 +2482,11 @@ namespace PROCEDURAL_GAME.Enemies
             SetIgnorePlayer(false);
             health = maxHealth;
             staggerReadyAt = 0f;
-            armorUntil = 0f;
-            consecutiveStaggers = 0;
             feedPending = false;
             ignoredCollider = null;
             knockbackTimer = 0f;
+            flinchStartedAt = -1f;
+            faceGroundWeight = 0f;
             nextStaggerIsKnockdown = false;
             shownTurn = 0f;
             attackCancelled = false;
@@ -2177,7 +2497,7 @@ namespace PROCEDURAL_GAME.Enemies
             sawActiveState = false;
             downHoldTime = 0f;
             triggersCleared = false;
-            settleRequested = false;
+            repinOnTransition = false;
             fadeYaw = 0f;
             poseYaw = 0f;
             lastBodyCentroidFrame = -1;

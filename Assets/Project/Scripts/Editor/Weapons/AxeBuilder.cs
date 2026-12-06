@@ -226,23 +226,31 @@ namespace PROCEDURAL_GAME.EditorTools
         {
             if (!(AssetImporter.GetAtPath(path) is TextureImporter importer)) return;
 
-            importer.textureType = normal ? TextureImporterType.NormalMap : TextureImporterType.Default;
-            importer.maxTextureSize = TextureMaxSize;
-            importer.mipmapEnabled = true;
-            importer.filterMode = FilterMode.Trilinear;
-            importer.anisoLevel = 2;
+            // Só reimporta se alguma configuração mudou: reimportar à força com as mesmas configurações fazia o Unity avisar "Importer
+            // generated inconsistent result" (a compressão pode sair com bytes diferentes a cada importação; inofensivo, mas poluía o Console).
+            bool changed = false;
+            TextureImporterType type = normal ? TextureImporterType.NormalMap : TextureImporterType.Default;
+            if (importer.textureType != type) { importer.textureType = type; changed = true; }
+            if (importer.maxTextureSize != TextureMaxSize) { importer.maxTextureSize = TextureMaxSize; changed = true; }
+            if (!importer.mipmapEnabled) { importer.mipmapEnabled = true; changed = true; }
+            if (importer.filterMode != FilterMode.Trilinear) { importer.filterMode = FilterMode.Trilinear; changed = true; }
+            if (importer.anisoLevel != 2) { importer.anisoLevel = 2; changed = true; }
 
             foreach (string platform in new[] { "Android", "iOS" })
             {
                 TextureImporterPlatformSettings settings = importer.GetPlatformTextureSettings(platform);
+                if (settings.overridden && settings.maxTextureSize == MobileTextureMaxSize && settings.format == TextureImporterFormat.ASTC_6x6 &&
+                    settings.compressionQuality == 50) continue;
+
                 settings.overridden = true;
                 settings.maxTextureSize = MobileTextureMaxSize;
                 settings.format = TextureImporterFormat.ASTC_6x6;
                 settings.compressionQuality = 50;
                 importer.SetPlatformTextureSettings(settings);
+                changed = true;
             }
 
-            importer.SaveAndReimport();
+            if (changed) importer.SaveAndReimport();
         }
 
         private static Material EnsureMaterial()

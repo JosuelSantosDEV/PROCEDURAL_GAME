@@ -53,6 +53,17 @@ namespace PROCEDURAL_GAME.EditorTools
             Debug.Log($"Mapas de normal do chão: {generated.Count} pronto(s), {linked} camada(s) de bioma preenchida(s).\n{report}");
         }
 
+        /// <summary>Gera (se ainda não existe) o mapa de normal de uma textura de chão pelo nome; devolve o asset ou nulo.</summary>
+        public static Texture2D EnsureNormal(string name)
+        {
+            Texture2D existing = AssetDatabase.LoadAssetAtPath<Texture2D>($"{GroundFolder}/{name}{GroundTexturePostprocessor.NormalSuffix}");
+            if (existing != null) return existing;
+
+            string result = Generate(name, out Texture2D normal);
+            Debug.Log($"Mapa de normal do chão '{name}': {result}");
+            return normal;
+        }
+
         private static string Generate(string name, out Texture2D normalAsset)
         {
             normalAsset = null;
@@ -150,12 +161,21 @@ namespace PROCEDURAL_GAME.EditorTools
                     for (int i = 0; i < biome.groundLayers.Length; i++)
                     {
                         Texture2D albedo = biome.groundLayers[i].albedo;
-                        if (albedo == null || !normals.TryGetValue(albedo.name, out Texture2D normal)) continue;
-                        if (biome.groundLayers[i].normal == normal) continue;
+                        if (albedo != null && normals.TryGetValue(albedo.name, out Texture2D normal) && biome.groundLayers[i].normal != normal)
+                        {
+                            biome.groundLayers[i].normal = normal;
+                            changed = true;
+                            linked++;
+                        }
 
-                        biome.groundLayers[i].normal = normal;
-                        changed = true;
-                        linked++;
+                        // Textura alternada da camada: mesma ligação, pelo nome.
+                        Texture2D alternate = biome.groundLayers[i].alternateAlbedo;
+                        if (alternate != null && normals.TryGetValue(alternate.name, out Texture2D alternateNormal) && biome.groundLayers[i].alternateNormal != alternateNormal)
+                        {
+                            biome.groundLayers[i].alternateNormal = alternateNormal;
+                            changed = true;
+                            linked++;
+                        }
                     }
                 }
 

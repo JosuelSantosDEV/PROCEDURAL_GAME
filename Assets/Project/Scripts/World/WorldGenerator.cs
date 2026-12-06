@@ -80,8 +80,23 @@ namespace PROCEDURAL_GAME.World
         private static readonly int BedTexId = Shader.PropertyToID("_BedTex");
         private static readonly int SandNrmId = Shader.PropertyToID("_SandNrm");
         private static readonly int BedNrmId = Shader.PropertyToID("_BedNrm");
+        private static readonly int AltTexId = Shader.PropertyToID("_AltTex");
+        private static readonly int AltNrmId = Shader.PropertyToID("_AltNrm");
+        private static readonly int AltOnId = Shader.PropertyToID("_AltOn");
+        private static readonly int AltLayerId = Shader.PropertyToID("_AltLayer");
+        private static readonly int AltFrequencyId = Shader.PropertyToID("_AltFrequency");
+        private static readonly int AltThresholdId = Shader.PropertyToID("_AltThreshold");
+        private static readonly int AltBlendId = Shader.PropertyToID("_AltBlend");
+        private static readonly int AltOffsetId = Shader.PropertyToID("_AltOffset");
 
         private bool hasGroundNormals;
+
+        // Textura alternada do chão: existe no bioma, limiar das manchas e nomes (camada, alternada).
+        private bool groundAltLayer;
+        private float groundAltThreshold;
+#if UNITY_EDITOR || DEV_TOOLS
+        private string[] groundAltNames;
+#endif
         private bool groundNormalsApplied;
         private float viewDistance;
         private Vector3 lastRefreshPosition;
@@ -251,6 +266,12 @@ namespace PROCEDURAL_GAME.World
             {
                 gameObject.AddComponent<Enemies.EnemySpawner>();
             }
+
+            // Sangue do combate (respingos, manchas, sangue na tela): pools criados agora, no carregamento.
+            if (biome.enemies != null && biome.enemies.Length > 0 && GetComponent<Effects.BloodEffects>() == null)
+            {
+                gameObject.AddComponent<Effects.BloodEffects>();
+            }
         }
 
         // Passa ao shader as texturas de chão do bioma (uma por camada/zona) e, se houver, os mapas de normal. Sem textura:
@@ -262,6 +283,9 @@ namespace PROCEDURAL_GAME.World
             Texture2D[] albedos = new Texture2D[BiomeProfile.MaxGroundLayers];
             Texture2D[] normals = new Texture2D[BiomeProfile.MaxGroundLayers];
             int layers = 0;
+            int altLayer = -1;
+            Texture2D altAlbedo = null;
+            Texture2D altNormal = null;
 
             if (profile.groundLayers != null)
             {
@@ -269,11 +293,36 @@ namespace PROCEDURAL_GAME.World
                 {
                     if (profile.groundLayers[i].albedo == null) continue;
 
+                    // A primeira camada com textura alternada fica com ela (o shader tem um lugar só).
+                    if (altLayer < 0 && profile.groundLayers[i].alternateAlbedo != null)
+                    {
+                        altLayer = layers;
+                        altAlbedo = profile.groundLayers[i].alternateAlbedo;
+                        altNormal = profile.groundLayers[i].alternateNormal;
+                    }
+
                     albedos[layers] = profile.groundLayers[i].albedo;
                     normals[layers] = profile.groundLayers[i].normal;
                     layers++;
                 }
             }
+
+            // Textura alternada: manchas grandes de uma e da outra textura na mesma zona, deslocadas pela seed (cada partida muda).
+            groundAltLayer = altLayer >= 0;
+            groundAltThreshold = (1f - 2f * profile.groundAlternateShare) * 0.5f;
+#if UNITY_EDITOR || DEV_TOOLS
+            groundAltNames = altLayer >= 0 ? new[] { albedos[altLayer] != null ? albedos[altLayer].name : string.Empty, altAlbedo.name } : null;
+#endif
+            material.SetFloat(AltOnId, altLayer >= 0 ? 1f : 0f);
+            material.SetFloat(AltLayerId, Mathf.Max(0, altLayer));
+            material.SetTexture(AltTexId, altAlbedo != null ? altAlbedo : Texture2D.whiteTexture);
+            if (altNormal != null) material.SetTexture(AltNrmId, altNormal);
+            material.SetFloat(AltFrequencyId, Mathf.PI / Mathf.Max(4f, profile.groundAlternateMeters));
+            // Campo de -1 a 1, simétrico: limiar 0 = metade de cada; aproximação linear da fração.
+            material.SetFloat(AltThresholdId, groundAltThreshold);
+            material.SetFloat(AltBlendId, profile.groundAlternateBlend);
+            uint hash = (uint)seed * 2654435761u;
+            material.SetVector(AltOffsetId, new Vector4((hash & 0xFFFF) * 0.37f, ((hash >> 16) & 0xFFFF) * 0.41f, profile.groundAlternateMirror ? 1f : 0f, 0f));
 
             // Sem camadas: a textura única antiga, se houver.
             if (layers == 0 && profile.groundTexture != null)
@@ -318,6 +367,8 @@ namespace PROCEDURAL_GAME.World
                     hasGroundNormals = true;
                 }
             }
+
+            if (altNormal != null) hasGroundNormals = true;
 
             bool hasTexture = layers > 0;
             material.SetFloat(GroundTilingId, 1f / Mathf.Max(0.5f, profile.groundTileMeters));
@@ -422,6 +473,27 @@ namespace PROCEDURAL_GAME.World
         /// Leva o Player para (x, z): cria já o chão em volta (com colisão) e o põe em cima do terreno, para não cair no vazio
         /// enquanto os chunks do destino ainda não existem. Usado pela ferramenta DEV (ir ao lago mais próximo).
         /// </summary>
+#if UNITY_EDITOR || DEV_TOOLS
+        /// <summary>DEV: nomes (camada, alternada) da textura alternada do chão do bioma; nulo = o bioma não tem.</summary>
+        public string[] DEV_GroundAlternateNames => groundAltLayer ? groundAltNames : null;
+
+        /// <summary>DEV: 0 = as duas intercaladas (padrão), 1 = só a textura da camada, 2 = só a alternada. Vale na hora (material do terreno).</summary>
+        public int DEV_GroundAlternateMode
+        {
+            get => groundAltMode;
+            set
+            {
+                if (!groundAltLayer || terrainMaterial == null) return;
+                groundAltMode = Mathf.Clamp(value, 0, 2);
+                terrainMaterial.SetFloat(AltOnId, groundAltMode == 1 ? 0f : 1f);
+                // Limiar muito abaixo do campo (-1 a 1): a máscara vale 1 em toda a camada.
+                terrainMaterial.SetFloat(AltThresholdId, groundAltMode == 2 ? -10f : groundAltThreshold);
+            }
+        }
+
+        private int groundAltMode;
+#endif
+
         public void TeleportTarget(float x, float z)
         {
             CharacterController controller = target.GetComponent<CharacterController>();

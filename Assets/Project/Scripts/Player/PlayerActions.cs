@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using PROCEDURAL_GAME.CameraControl;
 using PROCEDURAL_GAME.Core;
+using PROCEDURAL_GAME.Effects;
 using PROCEDURAL_GAME.World;
 using UnityEngine;
 
@@ -184,8 +185,8 @@ namespace PROCEDURAL_GAME.Player
         [Tooltip("Passo máximo (m) que o corpo dá até o alvo durante a preparação do golpe, se ele estiver um pouco além do alcance.")]
         [SerializeField, Min(0f)] private float assistMaxApproach = 1.5f;
 
-        [Tooltip("Quanto do raio do alvo de pé (0 a 1) o membro entra no impacto: 0 = encosta na superfície, 1 = chega ao centro.")]
-        [SerializeField, Range(0f, 1f)] private float strikeDepth = 0.6f;
+        [Tooltip("Quanto do raio do alvo de pé (0 a 1) o membro entra no impacto: 0 = encosta na superfície, 1 = chega ao centro. Era 0,6 (o golpe mirava dentro do corpo e parecia atravessar); agora mira quase a superfície.")]
+        [SerializeField, Range(0f, 1f)] private float strikeDepth = 0.1f;
 
         [Tooltip("Pisão: correção máxima (m) para o lado e para trás, para o pé cair no tronco da caída.")]
         [SerializeField, Min(0f)] private float stompMaxSideStep = 0.6f;
@@ -206,6 +207,28 @@ namespace PROCEDURAL_GAME.Player
 
         [Tooltip("Energia gasta (0 a 1) por golpe de machado.")]
         [SerializeField, Range(0f, 1f)] private float axeEnergyCost = 0.18f;
+
+        [Header("Pegar do chão: vira para o objeto, chega perto e leva a mão até ele (IK só nesse trecho)")]
+        [Tooltip("Onde a mão DIREITA fica no ponto mais baixo do agachar (m; x = direita, z = frente), medido no clipe pelo menu Setup Player Model. O corpo se posiciona para essa mão cair no objeto.")]
+        [SerializeField] private Vector2 pickupHandReachRight = new Vector2(0.25f, 0.55f);
+
+        [Tooltip("O mesmo para a mão ESQUERDA (usada quando a direita está com o machado).")]
+        [SerializeField] private Vector2 pickupHandReachLeft = new Vector2(-0.25f, 0.55f);
+
+        [Tooltip("Passo máximo (m) que o corpo dá até o objeto durante o agachar.")]
+        [SerializeField, Min(0f)] private float pickupMaxStep = 2.5f;
+
+        [Tooltip("Ponto do agachar (0 a 1) em que a mão começa a ir até o objeto; no ponto mais baixo ela chega.")]
+        [SerializeField, Range(0f, 1f)] private float handReachStart = 0.3f;
+
+        [Tooltip("Ponto do levantar (0 a 1) em que a mão já voltou toda à animação (o IK desliga aos poucos até aqui).")]
+        [SerializeField, Range(0.05f, 1f)] private float handReleaseFraction = 0.45f;
+
+        [Tooltip("Altura (m) acima do pé do objeto onde a mão pega: comida.")]
+        [SerializeField, Min(0f)] private float foodGrabHeight = 0.2f;
+
+        [Tooltip("Altura (m) acima do machado caído onde a mão pega.")]
+        [SerializeField, Min(0f)] private float axeGrabHeight = 0.06f;
 
         [Header("Golpe recebido")]
         [Tooltip("Duração da reação na tela (s), gravada pelo menu Setup Player Model. 0 = sem clipe de reação (só tira vida).")]
@@ -243,6 +266,15 @@ namespace PROCEDURAL_GAME.Player
         // Golpe em curso é de arma: o acerto segue a lâmina (base e ponta), não a mão.
         private bool weaponStrike;
         private Vector3 lastBladeBase;
+
+        // Pegar do chão: mão que vai ao objeto, ponto de pegar, onde essa mão fica no agachar, quando começou, giro e passo já dado.
+        private bool reachActive;
+        private AvatarIKGoal reachHand = AvatarIKGoal.RightHand;
+        private Vector3 reachTarget;
+        private Vector2 reachOffset;
+        private float reachStartedAt;
+        private float reachTurnSpeed;
+        private Vector3 reachApproach;
 
         // Mira assistida do golpe em curso: alvo (até o impacto: giro e passo), alvo do acerto (até o fim do golpe), alcance do golpe,
         // passo já dado e velocidade do giro.
@@ -336,6 +368,7 @@ namespace PROCEDURAL_GAME.Player
 
             if (movement.ActionLocked)
             {
+                UpdateReach();
                 if (pendingEffect != Interaction.None && Time.time >= effectAt) ApplyEffect();
 
                 if (attacking)
@@ -475,7 +508,7 @@ namespace PROCEDURAL_GAME.Player
                 if (aimed != null && !struck.Contains(aimed) && distance <= radius)
                 {
                     struck.Add(aimed);
-                    aimed.ReceiveHit(strikeDamage, transform.position);
+                    if (aimed.ReceiveHit(strikeDamage, transform.position)) SpillBlood(strikeTarget, point);
                 }
             }
 
@@ -497,8 +530,37 @@ namespace PROCEDURAL_GAME.Player
                 if (target == null || struck.Contains(target)) continue;
 
                 struck.Add(target);
-                target.ReceiveHit(strikeDamage, transform.position);
+                if (target.ReceiveHit(strikeDamage, transform.position)) SpillBlood(hit.GetComponentInParent<IAimTarget>(), (a + b) * 0.5f);
             }
+        }
+
+        /// <summary>
+        /// Sangue do acerto: respingo na SUPERFÍCIE do corpo (de pé, o ponto do golpe levado ao contorno do tronco em volta do eixo do alvo,
+        /// na altura do golpe; caído, o próprio ponto do membro), jogado para longe do jogador e no sentido do golpe; arma = respingo
+        /// pesado; golpe que mata = o maior. A mancha no chão vem junto (BloodEffects).
+        /// </summary>
+        private void SpillBlood(IAimTarget target, Vector3 point)
+        {
+            Vector3 contact = point;
+            if (target != null && !target.IsLyingDown && target.Root != null)
+            {
+                Vector3 aim = target.AimPoint;
+                Vector3 axis = new Vector3(target.Root.position.x, Mathf.Clamp(point.y, aim.y - 1.2f, aim.y + 0.9f), target.Root.position.z);
+                Vector3 outward = Flat(point - axis);
+                if (outward.sqrMagnitude < 1e-4f) outward = Flat(transform.position - axis);
+                if (outward.sqrMagnitude < 1e-4f) outward = -transform.forward;
+                contact = axis + outward.normalized * (target.AimRadius * 0.7f);
+            }
+
+            Vector3 away = Flat(contact - transform.position);
+            away = away.sqrMagnitude > 1e-4f ? away.normalized : Flat(transform.forward).normalized;
+            Vector3 swing = hasLastStrikePoint ? point - lastStrikePoint : Vector3.zero;
+            swing = swing.sqrMagnitude > 1e-6f ? swing.normalized : away;
+            Vector3 direction = away * 0.7f + swing * 0.3f + Vector3.up * (target != null && target.IsLyingDown ? 0.8f : 0.2f);
+
+            bool fatal = target != null && !target.IsAimable;
+            BloodHit kind = fatal ? BloodHit.Fatal : weaponStrike ? BloodHit.Heavy : BloodHit.Light;
+            BloodEffects.Hit(contact, direction, kind);
         }
 
         /// <summary>
@@ -513,6 +575,7 @@ namespace PROCEDURAL_GAME.Player
             pendingAttacker = attacker;
             stats.TakeDamage(damage);
             pendingAttacker = null;
+            BleedFrom(attacker, damage);
             if (dead || stats.IsDead) return;
 
             bool inImpact = attacking && Time.time >= impactStartAt && Time.time < recoveryAt;
@@ -520,6 +583,7 @@ namespace PROCEDURAL_GAME.Player
             if (movement.IsSwimming || movement.IsRolling || !movement.JumpAllowed || !movement.IsGrounded) return;
 
             // Coleta interrompida não acontece; golpe interrompido não acerta mais.
+            EndReach();
             pendingEffect = Interaction.None;
             pendingPickup = null;
             attacking = false;
@@ -625,6 +689,120 @@ namespace PROCEDURAL_GAME.Player
 
             Lock(crouchDownSeconds + crouchUpSeconds, false);
             animator.SetTrigger(CollectId);
+            StartReach();
+        }
+
+        // ---------------------------------------------------------------------------------------------------------------
+        // Pegar do chão
+        // ---------------------------------------------------------------------------------------------------------------
+
+        /// <summary>
+        /// Ao pegar comida ou o machado: durante o agachar o corpo vira para o objeto e dá o passo que falta (até <see cref="pickupMaxStep"/>)
+        /// para a mão (onde ela fica no ponto mais baixo do clipe, medido pelo menu) cair nele; a mão vai por IK até o objeto e chega no
+        /// ponto mais baixo, quando o efeito acontece; no levantar o IK desliga aos poucos. Com o machado na mão direita, pega com a
+        /// esquerda. Beber não tem objeto: só agacha, como antes.
+        /// </summary>
+        private void StartReach()
+        {
+            reachActive = false;
+
+            Vector3 target;
+            float height;
+            if (pendingEffect == Interaction.Eat && pendingPickup != null)
+            {
+                target = pendingPickup.Position;
+                height = foodGrabHeight;
+            }
+            else if (pendingEffect == Interaction.PickUpWeapon && weapon != null)
+            {
+                target = weapon.GroundPosition;
+                height = axeGrabHeight;
+            }
+            else
+            {
+                return;
+            }
+
+            bool leftHand = weapon != null && weapon.IsArmed;
+            reachHand = leftHand ? AvatarIKGoal.LeftHand : AvatarIKGoal.RightHand;
+            reachOffset = leftHand ? pickupHandReachLeft : pickupHandReachRight;
+            reachTarget = target + Vector3.up * height;
+            reachStartedAt = Time.time;
+            reachApproach = Vector3.zero;
+            reachActive = true;
+
+            // Giro na primeira parte do agachar, com velocidade constante.
+            Vector3 to = Flat(target - transform.position);
+            float angle = to.sqrMagnitude > 1e-4f ? Vector3.Angle(Flat(transform.forward), to) : 0f;
+            reachTurnSpeed = Mathf.Max(360f, angle / Mathf.Max(0.05f, crouchDownSeconds * 0.35f));
+
+            UpdateReach();
+        }
+
+        private void UpdateReach()
+        {
+            if (!reachActive) return;
+
+            float elapsed = Time.time - reachStartedAt;
+            if (elapsed > crouchDownSeconds + crouchUpSeconds * handReleaseFraction)
+            {
+                EndReach();
+                return;
+            }
+
+            // Do ponto mais baixo em diante o corpo fica onde está; só a mão volta aos poucos.
+            if (Time.time >= effectAt)
+            {
+                movement.ClearActionFacing();
+                return;
+            }
+
+            Vector3 to = Flat(reachTarget - transform.position);
+            if (to.sqrMagnitude < 1e-4f) return;
+
+            Vector3 direction = to.normalized;
+            movement.SetActionFacing(direction, reachTurnSpeed);
+
+            // Passo que falta para a mão (já virada para o objeto) cair nele; distribuído até um pouco antes do ponto mais baixo.
+            Vector3 handOffset = Quaternion.LookRotation(direction) * new Vector3(reachOffset.x, 0f, reachOffset.y);
+            Vector3 needed = Flat(reachTarget) - (Flat(transform.position) + handOffset);
+            needed = Vector3.ClampMagnitude(needed, Mathf.Max(0f, pickupMaxStep - reachApproach.magnitude));
+            if (needed.sqrMagnitude < 1e-6f) return;
+
+            float remaining = effectAt - crouchDownSeconds * 0.15f - Time.time;
+            Vector3 step = needed * Mathf.Clamp01(Time.deltaTime / Mathf.Max(remaining, Time.deltaTime));
+            movement.AddActionMotion(step);
+            reachApproach += step;
+        }
+
+        private void EndReach()
+        {
+            if (reachActive) movement.ClearActionFacing();
+            reachActive = false;
+        }
+
+        /// <summary>
+        /// Mão que vai até o objeto do chão (PlayerHandReachIK), o ponto e o peso do IK: sobe de <see cref="handReachStart"/> do agachar até 1
+        /// no ponto mais baixo e cai até zero em <see cref="handReleaseFraction"/> do levantar. Falso = sem IK de mão agora.
+        /// </summary>
+        public bool TryGetHandReach(out AvatarIKGoal hand, out Vector3 target, out float weight)
+        {
+            hand = reachHand;
+            target = reachTarget;
+            weight = 0f;
+            if (!reachActive || dead) return false;
+
+            float elapsed = Time.time - reachStartedAt;
+            if (elapsed < crouchDownSeconds)
+            {
+                weight = Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(crouchDownSeconds * handReachStart, crouchDownSeconds, elapsed));
+            }
+            else
+            {
+                weight = 1f - Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(crouchDownSeconds, crouchDownSeconds + crouchUpSeconds * handReleaseFraction, elapsed));
+            }
+
+            return weight > 0.001f;
         }
 
         private void StartAttack()
@@ -962,15 +1140,30 @@ namespace PROCEDURAL_GAME.Player
             pendingPickup = null;
         }
 
+        // Golpe recebido: respingo no peito, do lado de quem bateu, jogado para trás; sangue na borda da tela (mais forte com mais dano).
+        private void BleedFrom(Component attacker, float damage)
+        {
+            Vector3 chest = transform.position + Vector3.up * (0.5f * transform.lossyScale.y);
+            Vector3 toAttacker = attacker != null ? Flat(attacker.transform.position - transform.position) : Flat(transform.forward);
+            toAttacker = toAttacker.sqrMagnitude > 1e-4f ? toAttacker.normalized : Flat(transform.forward).normalized;
+
+            BloodEffects.Hit(chest + toAttacker * 0.45f, -toAttacker + Vector3.up * 0.25f, BloodHit.Player);
+            BloodEffects.ScreenHit(Mathf.Lerp(0.6f, 1f, Mathf.Clamp01(damage / 0.3f)));
+        }
+
         private void OnDied()
         {
             dead = true;
             killer = pendingAttacker;
+
+            // Morto por um inimigo (devorado): o sangue se espalha debaixo do corpo.
+            if (killer != null && animator != null && animator.isHuman) BloodEffects.PoolUnder(animator.GetBoneTransform(HumanBodyBones.Hips));
             Available = Interaction.None;
             movement.ActionLocked = true;
             movement.TurnWhileLocked = false;
             attacking = false;
             EndAim(true);
+            EndReach();
             SetAttacking(false);
 
             // O ajuste dos pés ao chão puxaria as pernas do corpo caído.

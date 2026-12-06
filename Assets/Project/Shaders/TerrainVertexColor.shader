@@ -17,6 +17,13 @@
 //
 // Sem texturas, o WorldGenerator põe uma textura branca e _GroundStrength = 0: o resultado é só a cor de vértice.
 //
+// Textura alternada (opcional, _AltOn = 1): UMA camada (_AltLayer) divide o seu peso com uma 2ª textura (_AltTex) em manchas grandes e
+// irregulares (campo de senos por pixel, ~_AltFrequency; limiar e suavidade vindos do bioma; deslocado pela seed). Dentro de uma mancha
+// é uma leitura só; na faixa de mistura (alguns metros), duas. Ex.: chão de folhas alternado com chão de floresta na zona de outono.
+// Espelhada (_AltOffset.z = 1, pedido do usuário): cada repetição da textura alternada é invertida em relação à vizinha (em x e em z), então
+// as emendas continuam perfeitas (a borda espelhada é a mesma) e a textura não aparece sempre na mesma direção. O mapa de normal acompanha
+// (componente x/y do relevo trocam de sinal nas repetições invertidas).
+//
 // Variação da textura (para não formar o padrão de quadradinhos): o chão é dividido em manchas de formato irregular e cada mancha lê a
 // textura com um deslocamento próprio. A divisão vem de uma soma de senos da posição, calculada POR PIXEL (a 1ª versão calculava nos
 // vértices, a cada 1 m, e interpolava: a borda das manchas saía em trechos retos que seguiam os triângulos). Dentro de uma mancha é uma
@@ -29,7 +36,6 @@
 // Sombras: este shader só RECEBE as sombras da luz principal (árvores e pedras projetam no terreno); o terreno em si
 // não projeta, então não tem passe ShadowCaster. Com as sombras desligadas no jogo, a variante sem sombras é usada e
 // nada é calculado. O nível de sombras é controlado por World/ShadowController.
-// Luzes adicionais também ainda não são usadas (lanterna do jogador virá numa fase futura).
 Shader "PROCEDURAL_GAME/TerrainVertexColor"
 {
     Properties
@@ -44,6 +50,14 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
         [NoScaleOffset] _BedTex ("Areia do fundo dos lagos", 2D) = "white" {}
         [NoScaleOffset] _SandNrm ("Normal da areia da margem", 2D) = "bump" {}
         [NoScaleOffset] _BedNrm ("Normal da areia do fundo", 2D) = "bump" {}
+        [NoScaleOffset] _AltTex ("Textura alternada de uma zona", 2D) = "white" {}
+        [NoScaleOffset] _AltNrm ("Normal da textura alternada", 2D) = "bump" {}
+        _AltOn ("Textura alternada ligada (0 ou 1)", Float) = 0
+        _AltLayer ("Camada que alterna (0, 1 ou 2)", Float) = 0
+        _AltFrequency ("Frequência das manchas alternadas", Float) = 0.0785
+        _AltThreshold ("Limiar das manchas alternadas", Float) = 0
+        _AltBlend ("Suavidade das manchas alternadas", Float) = 0.25
+        _AltOffset ("Deslocamento das manchas (seed: xy) e espelhar repetições (z)", Vector) = (0, 0, 0, 0)
         _GroundTiling ("Repetições por metro", Float) = 0.25
         _GroundStrength ("Força da textura", Range(0, 1)) = 0
         _GroundNormalOn ("Qualidade do solo (0 ou 1)", Float) = 0
@@ -90,6 +104,8 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
             TEXTURE2D(_BedTex);
             TEXTURE2D(_SandNrm);
             TEXTURE2D(_BedNrm);
+            TEXTURE2D(_AltTex);
+            TEXTURE2D(_AltNrm);
 
             // Mesmo bloco nos dois passes: o SRP Batcher exige.
             CBUFFER_START(UnityPerMaterial)
@@ -98,6 +114,12 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                 half _GroundNormalOn;
                 half _VertexInfluence;
                 half _LumaRef;
+                half _AltOn;
+                half _AltLayer;
+                float _AltFrequency;
+                half _AltThreshold;
+                half _AltBlend;
+                float4 _AltOffset;
             CBUFFER_END
 
             // Global, fora do bloco do material (ferramenta DEV). Sem ninguém definir, vale 0: variação ligada.
@@ -126,6 +148,15 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                       + 0.5 * sin((xz.x + xz.y) * 0.127) + 3.0) * TilePatchScale;
             }
 
+            // Manchas da textura alternada: 0 = textura da camada, 1 = alternada. Senos de frequências sem múltiplo comum (outras que as do
+            // TilePatchField), um deformando o outro: manchas grandes de formato irregular, sem repetição visível. Função só da posição.
+            half AltMask(float2 xz)
+            {
+                float2 p = (xz + _AltOffset.xy) * _AltFrequency;
+                float field = (sin(p.x + 1.7 * sin(p.y * 0.71)) + sin(p.y * 0.87 + 1.3 * sin(p.x * 0.61)) + 0.5 * sin((p.x - p.y) * 1.9)) * 0.4;
+                return smoothstep(_AltThreshold - _AltBlend, _AltThreshold + _AltBlend, field);
+            }
+
             // Lê a textura com o deslocamento da mancha; só na faixa de transição lê duas vezes (+ a média, 1 texel do último mipmap). O ramo é
             // seguro: o mipmap vem das derivadas passadas. Uma variável sempre inicializada e um único retorno: com três 'return' em ramos o
             // compilador avisava "use of potentially uninitialized variable (SampleVaried)" no build.
@@ -143,6 +174,54 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                     half keep = 1.0h - blend;
                     half norm = rsqrt(keep * keep + blend * blend);
                     result = saturate(mean + ((result - mean) * keep + (other - mean) * blend) * norm);
+                }
+
+                return result;
+            }
+
+            // Repetição espelhada: cada repetição (bloco de 1 unidade de UV) é invertida em relação à vizinha. 'flip' = -1 onde o eixo está
+            // invertido (para o mapa de normal).
+            float2 MirrorUv(float2 uv, out half2 flip)
+            {
+                float2 cell = frac(uv * 0.5);
+                flip = cell >= 0.5 ? half2(-1.0h, -1.0h) : half2(1.0h, 1.0h);
+                return 1.0 - abs(1.0 - 2.0 * cell);
+            }
+
+            // Cor da textura alternada: espelhada ou não (mesma mistura que preserva o contraste do SampleVaried).
+            half3 SampleAlt(float2 uvA, float2 uvB, half blend, float2 dx, float2 dy)
+            {
+                half2 flipA, flipB;
+                float2 mirroredA = MirrorUv(uvA, flipA);
+                float2 mirroredB = MirrorUv(uvB, flipB);
+                bool mirror = _AltOffset.z > 0.5;
+                return SampleVaried(TEXTURE2D_ARGS(_AltTex, sampler_GroundTex), mirror ? mirroredA : uvA, mirror ? mirroredB : uvB, blend, dx, dy).rgb;
+            }
+
+            // Relevo da textura alternada: com espelho, cada leitura desfaz a inversão do seu bloco antes de misturar.
+            half3 SampleAltNormal(float2 uvA, float2 uvB, half blend, float2 dx, float2 dy)
+            {
+                half3 result;
+                if (_AltOffset.z > 0.5)
+                {
+                    half2 flipA, flipB;
+                    float2 mirroredA = MirrorUv(uvA, flipA);
+                    float2 mirroredB = MirrorUv(uvB, flipB);
+                    float2 firstUv = blend >= 1.0h ? mirroredB : mirroredA;
+                    half2 firstFlip = blend >= 1.0h ? flipB : flipA;
+                    result = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_AltNrm, sampler_GroundTex, firstUv, dx, dy));
+                    result.xy *= firstFlip;
+
+                    if (blend > 0.0h && blend < 1.0h)
+                    {
+                        half3 other = UnpackNormal(SAMPLE_TEXTURE2D_GRAD(_AltNrm, sampler_GroundTex, mirroredB, dx, dy));
+                        other.xy *= flipB;
+                        result = normalize(lerp(result, other, blend));
+                    }
+                }
+                else
+                {
+                    result = UnpackNormal(SampleVaried(TEXTURE2D_ARGS(_AltNrm, sampler_GroundTex), uvA, uvB, blend, dx, dy));
                 }
 
                 return result;
@@ -211,7 +290,20 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                 half w1 = input.weights.y * zoneW;
                 half w2 = saturate(1.0h - input.weights.x - input.weights.y) * zoneW;
 
+                // Textura alternada: tira da camada escolhida a parte que cai nas manchas da alternada.
+                half3 altLayer = half3(_AltLayer < 0.5h, abs(_AltLayer - 1.0h) < 0.5h, _AltLayer > 1.5h);
+                half wAlt = 0;
+                if (_AltOn > 0.5h)
+                {
+                    half layerW = dot(half3(w0, w1, w2), altLayer);
+                    if (layerW > MinWeight) wAlt = layerW * AltMask(input.positionWS.xz);
+                    w0 -= wAlt * altLayer.x;
+                    w1 -= wAlt * altLayer.y;
+                    w2 -= wAlt * altLayer.z;
+                }
+
                 half3 ground = 0;
+                if (wAlt > MinWeight) ground += wAlt * SampleAlt(uvA, uvB, patchBlend, ddxUv, ddyUv);
                 if (w0 > MinWeight) ground += w0 * SampleVaried(TEXTURE2D_ARGS(_GroundTex, sampler_GroundTex), uvA, uvB, patchBlend, ddxUv, ddyUv).rgb;
                 if (w1 > MinWeight) ground += w1 * SampleVaried(TEXTURE2D_ARGS(_GroundTex2, sampler_GroundTex), uvA, uvB, patchBlend, ddxUv, ddyUv).rgb;
                 if (w2 > MinWeight) ground += w2 * SampleVaried(TEXTURE2D_ARGS(_GroundTex3, sampler_GroundTex), uvA, uvB, patchBlend, ddxUv, ddyUv).rgb;
@@ -238,6 +330,7 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                     if (w0 > MinWeight) tangentNormal += w0 * UnpackNormal(SampleVaried(TEXTURE2D_ARGS(_GroundNrm, sampler_GroundTex), uvA, uvB, patchBlend, ddxUv, ddyUv));
                     if (w1 > MinWeight) tangentNormal += w1 * UnpackNormal(SampleVaried(TEXTURE2D_ARGS(_GroundNrm2, sampler_GroundTex), uvA, uvB, patchBlend, ddxUv, ddyUv));
                     if (w2 > MinWeight) tangentNormal += w2 * UnpackNormal(SampleVaried(TEXTURE2D_ARGS(_GroundNrm3, sampler_GroundTex), uvA, uvB, patchBlend, ddxUv, ddyUv));
+                    if (wAlt > MinWeight) tangentNormal += wAlt * SampleAltNormal(uvA, uvB, patchBlend, ddxUv, ddyUv);
                     if (sandW > MinWeight)
                     {
                         // Areia: o mesmo relevo da "Qualidade do solo". Sem mapa de normal, o padrão ("bump") dá relevo plano.
@@ -307,6 +400,12 @@ Shader "PROCEDURAL_GAME/TerrainVertexColor"
                 half _GroundNormalOn;
                 half _VertexInfluence;
                 half _LumaRef;
+                half _AltOn;
+                half _AltLayer;
+                float _AltFrequency;
+                half _AltThreshold;
+                half _AltBlend;
+                float4 _AltOffset;
             CBUFFER_END
 
             struct Attributes

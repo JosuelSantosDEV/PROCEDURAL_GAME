@@ -55,7 +55,7 @@ namespace PROCEDURAL_GAME.Enemies
         [SerializeField, Min(0f)] private float safeRadius = 80f;
 
         [Tooltip("Chance de cada zumbi ter uma VIDA EXTRA: cai como morta, fica uns segundos no chão e se levanta (Zombie Stand Up 2). Sorteada por vaga: a mesma zumbi sempre tem ou não.")]
-        [SerializeField, Range(0f, 1f)] private float extraLifeChance = 0.35f;
+        [SerializeField, Range(0f, 1f)] private float extraLifeChance = 0.5f;
 
         [Tooltip("Tempo (s) que o corpo fica caído antes de sumir (só some fora da vista).")]
         [SerializeField, Min(1f)] private float corpseSeconds = 30f;

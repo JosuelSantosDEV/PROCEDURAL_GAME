@@ -63,6 +63,12 @@ namespace PROCEDURAL_GAME.World
 
             [Tooltip("Mapa de normal (relevo) que acompanha a textura. Só é usado com 'Qualidade do solo' ligada no menu Desempenho. Gerado pelo menu PROCEDURAL_GAME > Ground > Generate Normal Maps.")]
             public Texture2D normal;
+
+            [Tooltip("Textura ALTERNADA da mesma zona (opcional): o chão da zona fica dividido em manchas grandes e irregulares de uma e da outra (ver 'Ground Alternate'). Só UMA camada do bioma pode ter alternada (a primeira com ela vale).")]
+            public Texture2D alternateAlbedo;
+
+            [Tooltip("Mapa de normal da textura alternada (Qualidade do solo). Preenchido pelo menu Generate Normal Maps.")]
+            public Texture2D alternateNormal;
         }
 
         public const int MaxGroundLayers = 3;
@@ -73,6 +79,18 @@ namespace PROCEDURAL_GAME.World
 
         [Tooltip("Largura aproximada, em metros, da faixa de transição entre texturas de zonas vizinhas. Maior = mistura mais longa e suave.")]
         [Min(1f)] public float groundBlendMeters = 30f;
+
+        [Tooltip("Tamanho típico (m) das manchas da textura alternada de uma camada (ex.: chão de folhas x chão de floresta).")]
+        [Min(4f)] public float groundAlternateMeters = 40f;
+
+        [Tooltip("Fração aproximada do chão da zona coberta pela textura alternada (0,5 = metade).")]
+        [Range(0.05f, 0.95f)] public float groundAlternateShare = 0.5f;
+
+        [Tooltip("Suavidade da passagem entre as duas texturas (maior = faixa de mistura mais larga; 0,25 ≈ 10 m com manchas de 40 m).")]
+        [Range(0.02f, 0.8f)] public float groundAlternateBlend = 0.25f;
+
+        [Tooltip("Espelha cada repetição da textura alternada em relação à vizinha (x e z): a textura não aparece sempre na mesma direção e as emendas continuam perfeitas.")]
+        public bool groundAlternateMirror = true;
 
         [Tooltip("Textura única de chão, usada só quando 'Ground Layers' está vazio.")]
         public Texture2D groundTexture;

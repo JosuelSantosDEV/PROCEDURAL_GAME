@@ -75,6 +75,7 @@ MonoBehaviour:
   turnInPlaceSpeed: 190
   maxTurnAnimationRate: 2.2
   naturalWalkSpeed: 3.2952547
+  walkStrideScale: 0.75
   naturalRunSpeed: 6.277062
   naturalRunSpeedAlt: 4.585277
   runSpeedMultiplier: 1.5
@@ -95,12 +96,19 @@ MonoBehaviour:
   attackLungeSpeed: 2.5
   maxHealth: 4.5
   staggerCooldown: 0.35
-  maxConsecutiveStaggers: 3
-  staggerArmorSeconds: 2.5
-  staggerChainReset: 2
   knockbackDistance: 1.6
-  knockbackSeconds: 0.3
+  knockbackSeconds: 0.25
   smallKnockbackFraction: 0.35
+  flinchAngle: 20
+  flinchSeconds: 0.3
+  faceToGround: 1
+  faceDownMinDot: 0.3
+  faceNoseOffset: {x: 0.05, y: 0.12}
+  faceForeheadOffset: {x: 0.13, y: 0.1}
+  faceChinOffset: {x: -0.03, y: 0.09}
+  faceGroundClearance: 0
+  faceMaxAngles: {x: 45, y: 20, z: 10}
+  faceGroundSeconds: 0.5
   swipeDamage: 0.2
   maxHitsPerAttack: 1
   swipeRadius: 0.6
@@ -154,24 +162,12 @@ MonoBehaviour:
   - from: KnockDown
     to: GetUp
     yaw: 131.00006
+  - from: DeadKnock
+    to: GetUp
+    yaw: 131.00006
   - from: Death
     to: Revive
     yaw: 43.499977
-  - from: DeadKnock
-    to: Revive
-    yaw: -61.600037
-  - from: DeadGetUp
-    to: Revive
-    yaw: 176.00012
-  - from: DeadKnock
-    to: Death
-    yaw: -96.60004
-  - from: DeadGetUp
-    to: Death
-    yaw: 139.70004
-  - from: DeadRevive
-    to: Death
-    yaw: -43.400024
   - from: GetUp
     to: Idle
     yaw: 27.665506
@@ -179,17 +175,18 @@ MonoBehaviour:
     to: Idle
     yaw: 22.935339
   hasExtraLife: 0
-  settleSeconds: 0.8
+  getUpSeconds: 1.9666668
+  stompedFade: 0.25
   getUpRisenPhase: 0.6333333
   reviveRisenPhase: 1
-  hitStartYaw: 14.171935
+  hitStartYaw: 15.120082
   deathStartYaw: 18.55174
   fakeDeathSeconds: {x: 2.5, y: 4.5}
   reviveHealthFraction: 0.6
   reviveSeconds: 3.1000001
   deathSeconds: 2.966667
   attackSeconds: 1.5712963
-  hitSeconds: 1.6666667
+  hitSeconds: 1.1078432
   screamSeconds: 2.8000002
 --- !u!114 &7646858148625423029
 MonoBehaviour:

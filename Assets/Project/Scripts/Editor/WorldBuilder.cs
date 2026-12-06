@@ -43,6 +43,9 @@ namespace PROCEDURAL_GAME.EditorTools
             // Lagos da Floresta_01: água, areia e palmeiras (só preenche o que está vazio).
             LakeBuilder.EnsureLakes(forest01);
 
+            // Chão de floresta alternando com o de folhas na zona de outono da Floresta_01.
+            ForestFloorBuilder.EnsureForestFloor(forest01);
+
             // Perfil de pós-processamento do nível Ultra (em Resources: o build mantém as variantes de shader dos efeitos).
             UltraPostProcessBuilder.EnsureAsset();
 

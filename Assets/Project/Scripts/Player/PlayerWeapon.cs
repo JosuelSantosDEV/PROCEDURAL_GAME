@@ -135,6 +135,9 @@ namespace PROCEDURAL_GAME.Player
         /// <summary>Sacando ou guardando: não ataca até terminar.</summary>
         public bool IsBusy => transitioning;
 
+        /// <summary>Onde o machado está caído no chão (pegar: o Player vira e leva a mão até ele).</summary>
+        public Vector3 GroundPosition => groundPosition;
+
         /// <summary>Perto do machado caído (o botão de interação vira PEGAR).</summary>
         public bool CanPickUp => !HasAxe && axe != null && anchor == Anchor.Ground && FlatDistance(groundPosition, transform.position) <= pickupReach;
 
